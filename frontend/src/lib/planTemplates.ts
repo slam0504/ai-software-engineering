@@ -4,8 +4,7 @@
 // 1. templateFor(path)：精確路徑 → 初始內容映射（brief §3.1.4，五種情形）：
 //    - plan/risk-policy.yaml → version＋default_tier 骨架
 //    - plan/oracle-surface.yaml → version＋patterns 骨架
-//    - plan/permissions/<id>.yaml → comment-only（純註解，permissions 是
-//      opaque artifact，見 app.go permissionManifestScope／taskPermissionRefs）
+//    - plan/permissions/<id>.yaml → permission_schema: 1 骨架（B5 §3.3(2)）
 //    - plan/<id>.yaml（排除前兩者）→ plan 骨架，plan_id 由檔名 stem 帶入
 //    - 其他（含所有 spec/ 路徑）→ 空字串
 //    plan 骨架的欄位名稱／巢狀結構對齊 internal/plan/types.go 的 yaml tag，能
@@ -53,11 +52,11 @@ patterns:
 `
 }
 
-function permissionsCommentOnly(): string {
-  return `# 權限清單（opaque artifact）——本檔內容不由前端或 plan schema 驗證格式，
-# task.permissions_ref 只要求指向此檔的 canonical manifest digest 存在即可
-# （見 app.go permissionManifestScope／taskPermissionRefs）。請依實際權限需求
-# 填寫，格式由使用方（gate policy 或外部授權系統）自行約定。
+function permissionsSchemaV1Skeleton(): string {
+  return `permission_schema: 1
+allow: []
+ask: []
+deny: []
 `
 }
 
@@ -94,7 +93,7 @@ tasks:
 export function templateFor(path: string): string {
   if (path === 'plan/risk-policy.yaml') return riskPolicySkeleton()
   if (path === 'plan/oracle-surface.yaml') return oracleSurfaceSkeleton()
-  if (/^plan\/permissions\/[^/]+\.yaml$/.test(path)) return permissionsCommentOnly()
+  if (/^plan\/permissions\/[^/]+\.yaml$/.test(path)) return permissionsSchemaV1Skeleton()
   const m = /^plan\/([^/]+)\.yaml$/.exec(path)
   if (m) return planSkeleton(m[1])
   return ''

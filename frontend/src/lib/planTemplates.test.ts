@@ -15,14 +15,13 @@ describe('templateFor', () => {
     expect(t).toContain('path outside allowed scope')
   })
 
-  it('plan/permissions/<id>.yaml -> comment-only（純註解）', () => {
+  it('plan/permissions/<id>.yaml -> permission_schema: 1 YAML 骨架', () => {
     const t = templateFor('plan/permissions/T1.yaml')
-    expect(t.trim().length).toBeGreaterThan(0)
-    for (const line of t.split('\n')) {
-      if (line.trim() === '') continue
-      expect(line.trimStart().startsWith('#')).toBe(true)
-    }
-    expect(t).toContain('opaque artifact')
+    expect(t).toBe('permission_schema: 1\nallow: []\nask: []\ndeny: []\n')
+    expect(t).toContain('permission_schema: 1')
+    expect(t).toContain('allow: []')
+    expect(t).toContain('ask: []')
+    expect(t).toContain('deny: []')
   })
 
   it('plan/<id>.yaml（排除 risk-policy／oracle-surface）-> plan 骨架，plan_id 由檔名帶入', () => {
