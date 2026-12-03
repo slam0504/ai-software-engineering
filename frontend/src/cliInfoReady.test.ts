@@ -49,6 +49,7 @@ const appMocks = vi.hoisted(() => ({
   SubmitTestContract: vi.fn(), ValidateTestCommit: vi.fn(), EvidenceCommitCandidates: vi.fn(),
   WorkspaceConfirmationStatus: vi.fn(async () => ({ required: false, confirmed: false, workspace: '/w', source: 'env', reasons: [] as string[] })),
   ConfirmWorkspace: vi.fn(async (_p: string) => {}),
+  ReadyAck: vi.fn(async () => {}),
   EscalationList: vi.fn(async () => [] as any[]), EscalationCreate: vi.fn(),
   EscalationAck: vi.fn(), EscalationResolve: vi.fn(),
 }))
@@ -66,8 +67,9 @@ const FINAL: Record<string, string> = {
 
 function deferred() {
   let resolve!: (v: Record<string, string>) => void
-  const promise = new Promise<Record<string, string>>((r) => { resolve = r })
-  return { promise, resolve }
+  let reject!: (e: unknown) => void
+  const promise = new Promise<Record<string, string>>((r, rej) => { resolve = r; reject = rej })
+  return { promise, resolve, reject }
 }
 
 // cliQueue：CLIInfo 逐次回覆的 thunk 佇列；空了就回空物件（其餘 binding 的
@@ -90,6 +92,10 @@ beforeEach(() => {
     callOrder.push('CLIInfo')
     const next = cliQueue.shift()
     return next ? next() : Promise.resolve({})
+  })
+  appMocks.ReadyAck.mockReset()
+  appMocks.ReadyAck.mockImplementation(async () => {
+    callOrder.push('ReadyAck')
   })
 })
 
@@ -188,6 +194,114 @@ describe('CLIInfo ready 契約（頂列 meta 晚連線空白）', () => {
     for (const name of names) {
       expect(runtimeMocks.disposers[name]!, `${name} 的 disposer 必須在 unmount 時被呼叫`)
         .toHaveBeenCalledTimes(1)
+    }
+  })
+})
+
+describe('B3b-ready：ReadyAck 在 refreshCliInfo() 內的閘門與失敗處理', () => {
+  it('早連線格：首查 ready=false 不呼叫 ReadyAck → cli-ready 拿到 ready=true 後呼叫一次', async () => {
+    cliQueue.push(async () => ({ ready: 'false' }))
+    const w = mountApp()
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+
+    cliQueue.push(async () => FINAL)
+    runtimeMocks.handlers['workbench:cli-ready']!()
+    await flushPromises()
+    expect(appMocks.ReadyAck).toHaveBeenCalledTimes(1)
+    expect(appMocks.ReadyAck).toHaveBeenCalledWith()
+    expect(w.find('.meta').text()).toContain('v99-final')
+  })
+
+  it('晚連線格：首查即 ready=true 時於初始 refresh 直接呼叫 ReadyAck', async () => {
+    cliQueue.push(async () => FINAL)
+    const w = mountApp()
+    await flushPromises()
+    expect(appMocks.ReadyAck).toHaveBeenCalledTimes(1)
+    expect(w.find('.meta').text()).toContain('v99-final')
+  })
+
+  it('非 ready=true（缺失／非字串 true）一律不呼叫 ReadyAck', async () => {
+    cliQueue.push(async () => ({ node: 'v1' }))
+    mountApp()
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+
+    cliQueue.push(async () => ({ ready: '1' }))
+    runtimeMocks.handlers['workbench:cli-ready']!()
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+  })
+
+  it('stale token 抑制：較慢的舊回覆（即使 ready=true）不得觸發 ReadyAck', async () => {
+    const first = deferred()
+    cliQueue.push(() => first.promise)
+    const w = mountApp()
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+
+    const second = deferred()
+    cliQueue.push(() => second.promise)
+    runtimeMocks.handlers['workbench:cli-ready']!()
+    second.resolve({ ...FINAL, node: 'v99-latest' })
+    await flushPromises()
+    expect(appMocks.ReadyAck).toHaveBeenCalledTimes(1)
+
+    // 舊 request 晚到且帶 ready=true：token 已過期，不得寫入 cliInfo 也不得再打 ReadyAck
+    first.resolve({ ...FINAL, node: 'stale-ready' })
+    await flushPromises()
+    expect(appMocks.ReadyAck).toHaveBeenCalledTimes(1)
+    expect(w.find('.meta').text()).toContain('v99-latest')
+    expect(w.find('.meta').text()).not.toContain('stale-ready')
+  })
+
+  it('stale token 抑制（最新為 ready=false）：舊的 ready=true 晚到亦不得觸發 ReadyAck', async () => {
+    const first = deferred()
+    cliQueue.push(() => first.promise)
+    mountApp()
+    await flushPromises()
+
+    const second = deferred()
+    cliQueue.push(() => second.promise)
+    runtimeMocks.handlers['workbench:cli-ready']!()
+    second.resolve({ ready: 'false' })
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+
+    first.resolve(FINAL)
+    await flushPromises()
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+  })
+
+  it('CLIInfo() 失敗（reject）時不呼叫 ReadyAck 且不中斷掛載', async () => {
+    cliQueue.push(() => Promise.reject(new Error('cliinfo failed')))
+    const w = mountApp()
+    await flushPromises()
+    expect(w.exists()).toBe(true)
+    expect(appMocks.ReadyAck).not.toHaveBeenCalled()
+    expect(appMocks.WorkspaceConfirmationStatus).not.toHaveBeenCalled()
+  })
+
+  it('ReadyAck() 失敗（reject）時記錄警告、不炸掉掛載／WorkspaceConfirmationStatus 且下次 refresh 可重試', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      cliQueue.push(async () => FINAL)
+      appMocks.ReadyAck.mockRejectedValueOnce(new Error('audit write failed'))
+      const w = mountApp()
+      await flushPromises()
+
+      expect(w.exists()).toBe(true)
+      expect(w.find('.meta').text()).toContain('v99-final')
+      expect(appMocks.ReadyAck).toHaveBeenCalledTimes(1)
+      expect(appMocks.WorkspaceConfirmationStatus).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      cliQueue.push(async () => FINAL)
+      runtimeMocks.handlers['workbench:cli-ready']!()
+      await flushPromises()
+      expect(appMocks.ReadyAck).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
     }
   })
 })

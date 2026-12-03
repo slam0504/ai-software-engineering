@@ -134,6 +134,10 @@ export function ReadWorkspaceFile(arg1) {
   return window['go']['main']['App']['ReadWorkspaceFile'](arg1);
 }
 
+export function ReadyAck() {
+  return window['go']['main']['App']['ReadyAck']();
+}
+
 export function RecoverCodexRecording() {
   return window['go']['main']['App']['RecoverCodexRecording']();
 }

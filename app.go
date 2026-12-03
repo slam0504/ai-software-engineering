@@ -249,6 +249,17 @@ type App struct {
 	// 唯一用途是驗證「某筆稽核是同步寫的」——把 a.audit 換成 go a.audit 之後，hook
 	// 會跑在別的 goroutine 上，stack 裡就不會有呼叫端。production 恆為 nil。
 	hookAudit func(kind string)
+	// hookAuditErrWrite／hookAuditErrSync：測試注入，僅供 auditErr() 在持有 auditMu
+	// 時確定性地模擬「部分寫入失敗」與「Sync 失敗」後的截斷回滾路徑。production 恆為 nil。
+	hookAuditErrWrite func(f *os.File, p []byte) error
+	hookAuditErrSync  func(f *os.File) error
+
+	// readyAckMu／readyAckRecorded：B3b-ready 的 exactly-once 寫入閘（review668）。
+	// 鎖序：readyAckMu → auditMu。只有在單筆 frontend_ready 成功寫入＋sync 之後
+	// 才把 readyAckRecorded 設為 true；audit 不可用或寫入失敗時保持 false，讓生命
+	// 週期仍允許時可重試；首筆成功之後的重複／並行呼叫回傳 idempotent success。
+	readyAckMu       sync.Mutex
+	readyAckRecorded bool
 
 	// mu：sessionHosts registry ＋ codex dispatcher 索引的互斥。
 	//
@@ -3532,6 +3543,69 @@ func (a *App) audit(kind string, v any) {
 	fmt.Fprintf(a.auditF, "%s\n", rec)
 }
 
+// auditErr：回傳錯誤的稽核寫入入口（供 B3b-ready 的 frontend_ready 使用）。
+// 與 audit() 共用 auditMu／auditState 契約，但寫入／sync 失敗或 writer 不可用時
+// 明確回傳 error（不靜默丟棄），並在寫入或 Sync 失敗時將檔案截斷並 seek 回原長度，
+// 確保失敗不留下多餘或破損行，呼叫端據此決定是否推進 exactly-once 狀態。
+func (a *App) auditErr(kind string, v any) error {
+	if h := a.hookAudit; h != nil {
+		h(kind)
+	}
+	a.auditMu.Lock()
+	defer a.auditMu.Unlock()
+	if a.auditState != auditReady || a.auditF == nil {
+		if a.auditState == auditReady {
+			a.noteAuditInvariantBrokenLocked(kind)
+		}
+		return errors.New("audit writer unavailable")
+	}
+	rec, err := json.Marshal(map[string]any{
+		"ts":   time.Now().UTC().Format(time.RFC3339Nano),
+		"kind": kind,
+		"data": v,
+	})
+	if err != nil {
+		return err
+	}
+	line := append(rec, '\n')
+	info, err := a.auditF.Stat()
+	if err != nil {
+		return fmt.Errorf("audit stat: %w", err)
+	}
+	origSize := info.Size()
+
+	if h := a.hookAuditErrWrite; h != nil {
+		err = h(a.auditF, line)
+	} else {
+		var n int
+		n, err = a.auditF.Write(line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err == nil {
+		if h := a.hookAuditErrSync; h != nil {
+			err = h(a.auditF)
+		} else {
+			err = a.auditF.Sync()
+		}
+	}
+	if err != nil {
+		var rollbackErrs []error
+		if terr := a.auditF.Truncate(origSize); terr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit truncate rollback: %w", terr))
+		}
+		if _, serr := a.auditF.Seek(origSize, io.SeekStart); serr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit seek rollback: %w", serr))
+		}
+		if len(rollbackErrs) > 0 {
+			return errors.Join(append([]error{err}, rollbackErrs...)...)
+		}
+		return err
+	}
+	return nil
+}
+
 type auditWriter struct{ a *App }
 
 func (w auditWriter) Write(p []byte) (int, error) {
@@ -3568,6 +3642,43 @@ func (a *App) CLIInfo() map[string]string {
 		"workspaceSource": si.workspaceSr, "startupError": si.startupErr,
 		"ready": strconv.FormatBool(si.ready),
 	}
+}
+
+// ReadyAck：B3b-ready 的前端就緒確認 binding。刻意**不**列入 startupSafeBindings：
+// 必須經過 beginTxn 交易閘，只在 phaseReady 且後端 startupSnapshot().ready 為 true
+// 時寫入單筆 frontend_ready 稽核（review668）。
+func (a *App) ReadyAck() error {
+	if err := a.beginTxn(); err != nil {
+		return err
+	}
+	defer a.endTxn()
+	return a.readyAck()
+}
+
+func (a *App) readyAck() error {
+	if a.phaseNow() != phaseReady {
+		return errors.New("app not ready")
+	}
+	si := a.startupSnapshot()
+	if !si.ready {
+		return errors.New("startup snapshot not ready")
+	}
+	a.readyAckMu.Lock()
+	defer a.readyAckMu.Unlock()
+	if a.readyAckRecorded {
+		return nil
+	}
+	if err := a.auditErr("frontend_ready", map[string]any{
+		"workspace":        si.workspace,
+		"workspace_source": si.workspaceSr,
+		"startup_error":    si.startupErr,
+		"tools_dir":        si.toolsDir,
+		"tools_source":     si.toolsSource,
+	}); err != nil {
+		return err
+	}
+	a.readyAckRecorded = true
+	return nil
 }
 
 // WorkspaceConfirmationStatus：B4 的唯讀 binding（spec §5.3）——回報實際 workspace、

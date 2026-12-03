@@ -20,6 +20,7 @@ const appMocks = vi.hoisted(() => ({
   CLIInfo: vi.fn(async () => ({}) as Record<string, string>),
   WorkspaceConfirmationStatus: vi.fn(),
   ConfirmWorkspace: vi.fn(async (_p: string) => {}),
+  ReadyAck: vi.fn(async () => {}),
   GateDecide: vi.fn(), GateDecisionContext: vi.fn(),
   SubmitForApproval: vi.fn(), SubmitPlanForApproval: vi.fn(), PlanAssist: vi.fn(),
   GateList: vi.fn(async () => [] as any[]),
