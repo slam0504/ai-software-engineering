@@ -73,6 +73,8 @@ export function ReadDiagram():Promise<string>;
 
 export function ReadWorkspaceFile(arg1:string):Promise<string>;
 
+export function ReadyAck():Promise<void>;
+
 export function RecoverCodexRecording():Promise<void>;
 
 export function RegisterMutation(arg1:string,arg2:string):Promise<string>;

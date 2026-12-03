@@ -34,6 +34,7 @@ const wailsAppMocks = vi.hoisted(() => ({
   EscalationList: vi.fn(async () => [] as any[]), EscalationCreate: vi.fn(), EscalationAck: vi.fn(), EscalationResolve: vi.fn(),
   WorkspaceConfirmationStatus: vi.fn(async () => ({ required: false, confirmed: false, workspace: '/w', source: 'env', reasons: [] as string[] })),
   ConfirmWorkspace: vi.fn(async (_p: string) => {}),
+  ReadyAck: vi.fn(async () => {}),
   // A2-1：Spec／Plan 送核與 Plan assist——App.vue 用 withEscalationReload 包裝
   // 這三個綁定，未 mock 時 props('submit')／props('assist') 呼叫會撞 window.go。
   SubmitForApproval: vi.fn(), SubmitPlanForApproval: vi.fn(), PlanAssist: vi.fn(),
@@ -688,5 +689,36 @@ describe('A2-1：重載由 App 持有——工作區操作（含等待中切走�
     await (w.findComponent(SpecWorkspace).props('submit') as () => Promise<string>)(); await flushPromises()
     expect(w.find('[data-test=escalation-badge-warn]').exists()).toBe(false)
     expect(badgeText(w)).toBe('1')
+  })
+})
+
+describe('B3b-ready：App shell 的 ReadyAck 接線與失敗不中斷', () => {
+  it('CLIInfo 回 ready=true 時呼叫 ReadyAck；ready!=true 或失敗時不呼叫；ReadyAck 失敗不中斷掛載', async () => {
+    wailsAppMocks.ReadyAck.mockClear()
+    wailsAppMocks.CLIInfo.mockResolvedValueOnce({ ready: 'false' })
+    const pinia1 = createPinia(); setActivePinia(pinia1)
+    shallowMount(App, { global: { plugins: [pinia1, makeI18n()] } })
+    await flushPromises()
+    expect(wailsAppMocks.ReadyAck).not.toHaveBeenCalled()
+
+    wailsAppMocks.CLIInfo.mockRejectedValueOnce(new Error('offline'))
+    const pinia2 = createPinia(); setActivePinia(pinia2)
+    shallowMount(App, { global: { plugins: [pinia2, makeI18n()] } })
+    await flushPromises()
+    expect(wailsAppMocks.ReadyAck).not.toHaveBeenCalled()
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      wailsAppMocks.CLIInfo.mockResolvedValueOnce({ ready: 'true', workspace: '/w', workspaceSource: 'env' })
+      wailsAppMocks.ReadyAck.mockRejectedValueOnce(new Error('audit failed'))
+      const pinia3 = createPinia(); setActivePinia(pinia3)
+      const w3 = shallowMount(App, { global: { plugins: [pinia3, makeI18n()] } })
+      await flushPromises()
+      expect(wailsAppMocks.ReadyAck).toHaveBeenCalledTimes(1)
+      expect(w3.find('.meta').text()).toContain('ws: env @ /w')
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

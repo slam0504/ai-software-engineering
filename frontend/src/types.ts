@@ -157,3 +157,7 @@ export interface WorkspaceConfirmationBindings {
   WorkspaceConfirmationStatus(): Promise<main.WorkspaceConfirmationInfo>
   ConfirmWorkspace(expectedPath: string): Promise<void>
 }
+// ReadyBindings：B3b-ready 的前端就緒確認綁定（不進 startupSafeBindings）。
+export interface ReadyBindings {
+  ReadyAck(): Promise<void>
+}

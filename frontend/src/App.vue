@@ -326,7 +326,16 @@ async function refreshCliInfo() {
       // B4（spec §5.6）：先等 CLIInfo ready，再查 workspace 確認狀態。未 ready 時後端的
       // WorkspaceConfirmationStatus 會被 lifecycle 拒絕，store 維持封鎖；cli-ready 事件
       // 到達時 refreshCliInfo 會再走一次。
-      if (info.ready === 'true') await refreshWorkspaceConfirmation()
+      // B3b-ready：只在 CLIInfo 成功、token 最新且已寫入 cliInfo.value、ready === 'true' 時
+      // 呼叫 ReadyAck；失敗時不中斷 mount／refresh，後續 refresh 仍可重試。
+      if (info.ready === 'true') {
+        try {
+          await wailsBindings.ReadyAck()
+        } catch (err) {
+          console.warn('ReadyAck failed:', err)
+        }
+        await refreshWorkspaceConfirmation()
+      }
     }
   } catch { /* dev 無綁定時忽略 */ }
 }

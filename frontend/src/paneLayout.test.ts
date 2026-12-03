@@ -56,6 +56,7 @@ const appMocks = vi.hoisted(() => {
     RestartCodexServerRecorded: vi.fn(),
     WorkspaceConfirmationStatus: vi.fn(async () => ({ required: false, confirmed: false, workspace: '/w', source: 'env', reasons: [] as string[] })),
     ConfirmWorkspace: vi.fn(async (_p: string) => {}),
+    ReadyAck: vi.fn(async () => {}),
     EscalationList: vi.fn(async () => [] as any[]), EscalationAck: vi.fn(),
     EscalationCreate: vi.fn(), EscalationResolve: vi.fn(),
   }

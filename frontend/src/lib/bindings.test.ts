@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   EscalationResolve: vi.fn(async () => {}),
   WorkspaceConfirmationStatus: vi.fn(async () => ({ required: false, confirmed: false, workspace: '/w', source: 'env', reasons: [] })),
   ConfirmWorkspace: vi.fn(async (..._a: string[]) => {}),
+  ReadyAck: vi.fn(async () => {}),
 }))
 vi.mock('../../wailsjs/go/main/App', () => h)
 
@@ -198,5 +199,14 @@ describe('production bindings adapter', () => {
     const st = await b.WorkspaceConfirmationStatus()
     expect(h.WorkspaceConfirmationStatus).toHaveBeenCalledWith()
     expect(st.required).toBe(false)
+  })
+
+  it('ReadyAck 轉發至 Go 綁定（無參數）並透傳拒絕', async () => {
+    const b = makeBindings()
+    await b.ReadyAck()
+    expect(h.ReadyAck).toHaveBeenCalledWith()
+
+    h.ReadyAck.mockRejectedValueOnce(new Error('audit unavailable'))
+    await expect(b.ReadyAck()).rejects.toThrow('audit unavailable')
   })
 })
