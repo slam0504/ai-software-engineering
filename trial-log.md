@@ -9,3 +9,5 @@
 - **2026-12-04｜審查者（Codex m4 p1 r1／r2 轉記）｜4.4 審查**：r1 審查成功抓出 `auditErr()` `Sync()` 失敗未回滾的 P1 契約缺口與 RC 清單 ZIP/`.tgz`/binary 雜湊區分的 P2 問題，經新派 `flash` subagent 修正後 r2 通過；唯讀沙箱仍會阻擋 Vite `.vite-temp` 與 Go build 暫存目錄，完整測試由整合者於 4.6 獨立執行補齊。
 - **2026-12-04｜階段執行者（m4 p2 轉記）｜4.3 階段開發**：`../ai-software-engineering-m4-p2` 環境準備（`npm --prefix frontend ci`）耗時 4.87s；提取 57 檔 C1a–C1c 並剝離軌道 D，全套 vitest（50 檔）與 Go `-race`（24 套件）一次全綠。
 - **2026-12-04｜審查者（Codex m4 p2 r1／r2 轉記）｜4.4 審查**：r1 抓出 `impl_evidence.go` 允許指向原工作樹絕對路徑繞過 detached worktree 隔離的 P1 漏洞，以及 `TaskRunWorkspace.vue` 多計畫環境誤送第一筆 Gate 2 ID 的 P2 缺陷（並於記憶體掛載 Vue 元件實測重現），經新派 `flash` subagent 修正並補齊回歸測試後 r2 通過。
+- **2026-12-04｜階段執行者（m4 p3 轉記）｜4.3 階段開發**：`../ai-software-engineering-m4-p3` 環境準備（`npm --prefix frontend ci`）耗時 5.65s；`playwright.sc4.config.ts` 的 `webServer` 使用 `vite preview`，須先執行 `npm --prefix frontend run build`。
+- **2026-12-04｜審查者（Codex m4 p3 r1–r3 轉記）｜4.4 審查**：r1 抓出 SC4 未實際走過 Plan 編輯／提交與未斷言 `G2-SC4` 風險決議兩項 P2，r2 進一步抓出 Plan 引用 scenario 名稱而非 `@SC4` tag 的契約不一致，經兩輪 `flash` subagent 精準補強後 r3 通過；唯讀沙箱阻擋 Vitest／Playwright 快取寫入，完整動態測試與 SC4 Playwright 由整合者於 4.6／4.7 獨立重跑補齊。
