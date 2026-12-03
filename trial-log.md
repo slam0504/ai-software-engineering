@@ -5,3 +5,5 @@
 - **2026-12-04｜審查者（Codex p1 r1 轉記）｜4.4 審查**：`-s read-only` 沙箱內 git 偶發 `/tmp/xcrun_db-*` 快取寫入警告但不影響結果；Python here-doc 受唯讀沙箱限制改用 `python3 -B -c`；Mermaid 語法解析需借用既有 `jsdom` 補 DOM 環境。
 - **2026-12-04｜階段執行者（p2 轉記）｜4.3 階段開發**：獨立 worktree（`../ai-software-engineering-p2`）準備 `frontend/dist`（`npm ci` 7s + `npm run build` 4.91s）總計約 15 秒；同 p1，在主工作區外的 worktree 執行 shell 需 `BypassSandbox: true`。
 - **2026-12-04｜審查者（Codex p2 r1 轉記）｜4.4 審查**：`-s read-only` 沙箱內執行 `go build`/`go vet`/`go test` 因無法建立 Go 暫存工作目錄遭拒絕，依 skill 第 5 節列為未驗證項目（已以記憶體內詞法比對驗證 402 個頂層宣告、註解與 40 個 import 完全一致，實測編譯與 race test 由整合者於 4.6 獨立執行驗證）。
+- **2026-12-04｜階段執行者（m4 p1 轉記）｜4.3 階段開發**：`../ai-software-engineering-m4-p1` 環境準備（`npm --prefix frontend ci`）耗時 2.73s（310 packages）；在獨立階段 worktree 執行 git/npm/go 須用 `BypassSandbox: true`。
+- **2026-12-04｜審查者（Codex m4 p1 r1／r2 轉記）｜4.4 審查**：r1 審查成功抓出 `auditErr()` `Sync()` 失敗未回滾的 P1 契約缺口與 RC 清單 ZIP/`.tgz`/binary 雜湊區分的 P2 問題，經新派 `flash` subagent 修正後 r2 通過；唯讀沙箱仍會阻擋 Vite `.vite-temp` 與 Go build 暫存目錄，完整測試由整合者於 4.6 獨立執行補齊。
