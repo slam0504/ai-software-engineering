@@ -292,4 +292,29 @@ describe('SessionList（Task 27，spec §4）', () => {
     expect(s.sessions['w1'].busy).toBe(true)
     expect(w.find('[data-test=busy-w1]').exists()).toBe(true)
   })
+
+  it('TaskRun 綁定的 session 顯示 TaskRun 徽章，且二段式移除確認明示將放棄該 TaskRun（B5 §3.6(2)）', async () => {
+    const s = useSession()
+    s.hydrateSessions([
+      {
+        wsid: 'w-tr', provider: 'claude', task_label: 'P1/T1', resume_session_id: 's1',
+        created_at: '', available: true, state: 'idle',
+        task_run_id: 'TR-01ABC', snapshot_digest: 'sha256:snap',
+      },
+      {
+        wsid: 'w-plain', provider: 'codex', task_label: 'chat', resume_session_id: '',
+        created_at: '', available: true, state: 'idle',
+      },
+    ])
+    const w = mountWithI18n(SessionList)
+    await w.vm.$nextTick()
+
+    expect(w.find('[data-test=taskrun-badge-w-tr]').text()).toContain('TR-01ABC')
+    expect(w.find('[data-test=taskrun-badge-w-plain]').exists()).toBe(false)
+
+    await w.find('[data-test=remove-w-tr]').trigger('click')
+    const confirmText = w.find('[data-test=remove-confirm]').text()
+    expect(confirmText).toContain('TR-01ABC')
+    expect(confirmText).toContain('放棄')
+  })
 })

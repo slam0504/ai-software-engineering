@@ -39,6 +39,10 @@ function scopeForEntry(e: GateEntry): string {
     const rest = e.subject?.startsWith('task:') ? e.subject.slice('task:'.length) : (e.subject ?? '')
     return 'tca:' + rest
   }
+  if (e.gate === 'gate3_promotion') {
+    const rest = e.subject?.startsWith('taskrun:') ? e.subject.slice('taskrun:'.length) : (e.subject ?? '')
+    return 'gate3:' + rest
+  }
   return 'workspace'
 }
 function onEscalate(e: GateEntry) {
@@ -260,6 +264,34 @@ function onReject(e: GateEntry) {
 function shortDigest(d: string): string {
   return d.length > 12 ? d.slice(0, 12) + '…' : d
 }
+
+function isGate3(e: GateEntry): boolean {
+  return e.gate === 'gate3_promotion'
+}
+
+const gate3BindingFields = [
+  { kind: 'task_run', key: 'gate.gate3.taskRun' },
+  { kind: 'promotion_head', key: 'gate.gate3.promotionHead' },
+  { kind: 'main_base', key: 'gate.gate3.mainBase' },
+  { kind: 'oracle_surface', key: 'gate.gate3.oracleSurface' },
+  { kind: 'required_check_manifest', key: 'gate.gate3.requiredCheckManifest' },
+  { kind: 'review_evidence_provenance', key: 'gate.gate3.reviewEvidenceProvenance' },
+] as const
+
+type Gate3BindingRow = {
+  kind: (typeof gate3BindingFields)[number]['kind']
+  key: (typeof gate3BindingFields)[number]['key']
+  binding: NonNullable<GateEntry['bindings']>[number]
+}
+
+function gate3BindingsOf(e: GateEntry): Gate3BindingRow[] {
+  const out: Gate3BindingRow[] = []
+  for (const f of gate3BindingFields) {
+    const binding = (e.bindings ?? []).find(b => b.kind === f.kind)
+    if (binding) out.push({ kind: f.kind, key: f.key, binding })
+  }
+  return out
+}
 </script>
 
 <template>
@@ -278,6 +310,9 @@ function shortDigest(d: string): string {
         <span :class="['badge', 'badge-' + e.state]" :data-test="'badge-' + e.approval_id">{{ resolveState(gateStateKeys, e.state, t) }}</span>
         <button type="button" :data-test="'escalate-' + e.approval_id" @click="onEscalate(e)">{{ t('escalation.create.buttonFrom') }}</button>
       </div>
+      <p v-if="e.terminal_cause" class="terminal-cause err" :data-test="'terminal-cause-' + e.approval_id">
+        {{ t('gate.label.terminalCause') }}: {{ e.terminal_cause }}
+      </p>
       <div v-if="e.state === 'stale'" class="stale-section" data-test="stale-section">
         <p v-if="!resubmitTargetOf(e)" class="err" :data-test="'stale-nav-error-' + e.approval_id">
           {{ t('gate.stale.navError') }}
@@ -355,6 +390,17 @@ function shortDigest(d: string): string {
         </p>
       </div>
 
+      <div v-if="isGate3(e) && gate3BindingsOf(e).length" class="gate3-section" :data-test="'gate3-section-' + e.approval_id">
+        <div
+          v-for="item in gate3BindingsOf(e)" :key="item.kind" class="gate3-row"
+          :data-test="'gate3-' + item.kind + '-' + e.approval_id" :title="item.binding.digest"
+        >
+          <span class="gate3-label">{{ t(item.key) }}</span>
+          <span class="gate3-ref">{{ item.binding.ref }}</span>
+          <span class="gate3-digest">{{ shortDigest(item.binding.digest) }}</span>
+        </div>
+      </div>
+
       <div v-if="e.state === 'pending'" class="actions">
         <input
           v-model="reasons[e.approval_id]"
@@ -386,6 +432,13 @@ function shortDigest(d: string): string {
 .badge-pending { background: var(--warn); color: #2a2410; }
 .badge-superseded { background: var(--text-faint, #6b7280); color: #f0f0f0; }
 .badge-rejected { background: var(--rejected); color: #2a1708; }
+.badge-expired { background: var(--err); color: #2a0d0b; }
+.terminal-cause { margin: 4px 0 0; font-size: var(--fs-s); overflow-wrap: anywhere; }
+.gate3-section { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px; font-size: var(--fs-s); display: flex; flex-direction: column; gap: 3px; }
+.gate3-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+.gate3-label { font-weight: 600; }
+.gate3-ref { color: var(--text-muted); overflow-wrap: anywhere; }
+.gate3-digest { color: var(--text-faint); overflow-wrap: anywhere; }
 .bindings { list-style: none; margin: 4px 0 0; padding: 0; color: var(--text-muted); font-size: var(--fs-s); overflow-wrap: anywhere; word-break: break-all; }
 .bindings li { overflow-wrap: anywhere; word-break: break-all; }
 .stale-section { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px; font-size: var(--fs-s); }

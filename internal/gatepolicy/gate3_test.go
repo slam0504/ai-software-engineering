@@ -357,3 +357,110 @@ func TestGate3NilDepsFailClosed(t *testing.T) {
 		t.Fatal("deps 未接線應 fail closed 且錯誤具名")
 	}
 }
+
+func TestGate3ReconcileBindingsApprovedAndPending(t *testing.T) {
+	bindings := gate3Bindings()
+	const trID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	trDigest := bindings[0].Digest
+
+	t.Run("pending_never_invokes_OnTaskRunStale", func(t *testing.T) {
+		called := false
+		p := NewGate3Policy(Gate3Deps{
+			OnTaskRunStale: func(id, dg string) (bool, string, error) {
+				called = true
+				return true, "stale", nil
+			},
+		})
+		causes, err := p.ReconcileBindings(gate.ApprovalRecord{
+			Gate:     "gate3_promotion",
+			Subject:  "taskrun:" + trID,
+			Decision: "",
+			Bindings: bindings,
+		})
+		if err != nil || len(causes) != 0 {
+			t.Fatalf("pending 必須回 (nil, nil), got (%v, %v)", causes, err)
+		}
+		if called {
+			t.Fatal("pending pseudo-record 不得呼叫 OnTaskRunStale")
+		}
+	})
+
+	t.Run("approved_stale_returns_cause", func(t *testing.T) {
+		var gotID, gotDigest string
+		p := NewGate3Policy(Gate3Deps{
+			OnTaskRunStale: func(id, dg string) (bool, string, error) {
+				gotID, gotDigest = id, dg
+				return true, "upstream gate2 stale", nil
+			},
+		})
+		causes, err := p.ReconcileBindings(gate.ApprovalRecord{
+			ApprovalID: "G3_1",
+			Gate:       "gate3_promotion",
+			Subject:    "taskrun:" + trID,
+			Decision:   "approved",
+			Bindings:   bindings,
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if gotID != trID || gotDigest != trDigest {
+			t.Fatalf("hook args mismatch: got (%q, %q), want (%q, %q)", gotID, gotDigest, trID, trDigest)
+		}
+		if len(causes) != 1 || causes[0].Cause != "upstream gate2 stale" || causes[0].EvidenceRef != "taskrun:"+trID {
+			t.Fatalf("unexpected stale causes: %+v", causes)
+		}
+	})
+
+	t.Run("approved_active_returns_empty", func(t *testing.T) {
+		p := NewGate3Policy(Gate3Deps{
+			OnTaskRunStale: func(id, dg string) (bool, string, error) {
+				return false, "", nil
+			},
+		})
+		causes, err := p.ReconcileBindings(gate.ApprovalRecord{
+			ApprovalID: "G3_1",
+			Gate:       "gate3_promotion",
+			Subject:    "taskrun:" + trID,
+			Decision:   "approved",
+			Bindings:   bindings,
+		})
+		if err != nil || len(causes) != 0 {
+			t.Fatalf("expected (nil, nil), got (%+v, %v)", causes, err)
+		}
+	})
+
+	t.Run("approved_hook_error_fails_closed", func(t *testing.T) {
+		p := NewGate3Policy(Gate3Deps{
+			OnTaskRunStale: func(id, dg string) (bool, string, error) {
+				return false, "", errors.New("taskrun journal unavailable")
+			},
+		})
+		causes, err := p.ReconcileBindings(gate.ApprovalRecord{
+			ApprovalID: "G3_1",
+			Gate:       "gate3_promotion",
+			Subject:    "taskrun:" + trID,
+			Decision:   "approved",
+			Bindings:   bindings,
+		})
+		if err == nil || len(causes) != 0 {
+			t.Fatalf("transient read error 應 fail closed: causes=%v err=%v", causes, err)
+		}
+	})
+
+	t.Run("approved_missing_taskrun_binding_fails_closed", func(t *testing.T) {
+		p := NewGate3Policy(Gate3Deps{
+			OnTaskRunStale: func(id, dg string) (bool, string, error) {
+				return false, "", nil
+			},
+		})
+		if _, err := p.ReconcileBindings(gate.ApprovalRecord{
+			ApprovalID: "G3_1",
+			Gate:       "gate3_promotion",
+			Subject:    "taskrun:" + trID,
+			Decision:   "approved",
+			Bindings:   nil,
+		}); err == nil {
+			t.Fatal("approved record missing task_run binding 應 fail closed")
+		}
+	})
+}

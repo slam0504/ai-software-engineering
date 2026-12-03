@@ -7,7 +7,15 @@ export const sessionStateKeys: Record<string, string> = {
 export const gateStateKeys: Record<string, string> = {
   pending: 'gate.state.pending', active: 'gate.state.active',
   stale: 'gate.state.stale', superseded: 'gate.state.superseded',
-  rejected: 'gate.state.rejected',
+  rejected: 'gate.state.rejected', expired: 'gate.state.expired',
+}
+export const taskRunStateKeys: Record<string, string> = {
+  created: 'taskRun.state.created',
+  bound: 'taskRun.state.bound',
+  aborted: 'taskRun.state.aborted',
+  stale: 'taskRun.state.stale',
+  completed: 'taskRun.state.completed',
+  abandoned: 'taskRun.state.abandoned',
 }
 export const riskTierKeys: Record<string, string> = {
   low: 'risk.tier.low', medium: 'risk.tier.medium', high: 'risk.tier.high',

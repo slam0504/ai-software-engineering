@@ -36,6 +36,8 @@ export interface SessionMeta {
   // （見 Go 端 SessionInfo doc）。false 時所有 lifecycle 呼叫都會
   // ErrSessionNotFound，store 因此在 submit 前就擋下並 fail loud。
   available: boolean
+  taskRunId: string
+  snapshotDigest: string
 }
 
 // SessionView：單一 WSID 的 transcript（只有釘選／transient 顯示中的才有）。
@@ -61,7 +63,7 @@ function newMeta(wsid: string, provider: ProviderKey): SessionMeta {
     wsid, provider, taskLabel: '', state: 'idle', unread: 0, busy: false,
     awaitingApproval: false, removed: false,
     sessionId: '', taskId: '', active: false, recordCase: '', resume: '',
-    available: true,
+    available: true, taskRunId: '', snapshotDigest: '',
   }
 }
 
@@ -268,12 +270,22 @@ export const useSession = defineStore('session', {
     // registerSession：登記／更新 durable metadata。**不碰 runtime 狀態**
     // （busy／unread／awaitingApproval／state 是 §3.2.1 的 in-memory 推導值，
     // registry hydrate 覆寫它們會把正在跑的 session 顯示成閒置）。
-    registerSession(e: { wsid: string; provider: ProviderKey; taskLabel: string; resume?: string; available?: boolean }) {
+    registerSession(e: {
+      wsid: string
+      provider: ProviderKey
+      taskLabel: string
+      resume?: string
+      available?: boolean
+      taskRunId?: string
+      snapshotDigest?: string
+    }) {
       const m = this.metaFor(e.wsid, e.provider)
       m.provider = e.provider
       m.taskLabel = e.taskLabel
       if (e.resume !== undefined && e.resume !== '') m.resume = e.resume
       if (e.available !== undefined) m.available = e.available
+      if (e.taskRunId !== undefined) m.taskRunId = e.taskRunId
+      if (e.snapshotDigest !== undefined) m.snapshotDigest = e.snapshotDigest
     },
 
     // hydrateSessions：ListSessions() 的結果 → store。registry 是「有哪些
@@ -283,6 +295,8 @@ export const useSession = defineStore('session', {
         this.registerSession({
           wsid: e.wsid, provider: providerOf(e.provider), taskLabel: e.task_label,
           resume: e.resume_session_id, available: e.available,
+          taskRunId: e.task_run_id ?? '',
+          snapshotDigest: e.snapshot_digest ?? '',
         })
         // 無條件覆寫：ListSessions 的 state 與 conversation lane 的 state_change
         // 是**同一個 reducer** 的輸出（值域相同），不存在「用 slot phase 蓋掉

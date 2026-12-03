@@ -18,7 +18,7 @@ export interface Envelope {
 // gate.ts 的 projection entry（Task 14 console 消費）
 export interface GateEntry {
   approval_id: string; state: string; gate?: string; subject?: string
-  bindings?: ApprovalBinding[]; base_commit?: string
+  bindings?: ApprovalBinding[]; base_commit?: string; terminal_cause?: string
 }
 // GateDecisionContext 回傳的單一 task risk 列（Task 15，committed plan，唯讀）
 export interface GateDecisionTask {
@@ -99,6 +99,8 @@ export interface SessionInfo {
   // slot phase（starting／active／ending，沒有對外出口）。同源是 store 可以直接
   // 覆寫 SessionMeta.state 的理由。
   state: string
+  task_run_id?: string
+  snapshot_digest?: string
 }
 // WorkspaceSessionBindings：M3b Task 4 純新增的 CreateSession——回傳新 session
 // 的 WSID。獨立於 Bindings（session store 用）之外，理由同 EvidenceBindings：
@@ -160,4 +162,150 @@ export interface WorkspaceConfirmationBindings {
 // ReadyBindings：B3b-ready 的前端就緒確認綁定（不進 startupSafeBindings）。
 export interface ReadyBindings {
   ReadyAck(): Promise<void>
+}
+// C1c：TaskRun／Implementation Evidence／Gate 3 DTO 與綁定（鏡射 app_taskrun.go）
+export interface TaskRunCreateSpec {
+  plan_id: string
+  task_id: string
+  gate1_approval_id?: string
+  gate2_approval_id?: string
+  tca_approval_id?: string
+  selected_risk_tier?: string
+  permission_manifest_digest?: string
+  expected_red_id?: string
+  expected_red_digest?: string
+  negative_control_id?: string
+  negative_control_digest?: string
+  oracle_surface_digest?: string
+  test_commit?: string
+  prompt?: string
+  record_case?: string
+}
+export interface TaskRunStartResult {
+  task_run_id: string
+  snapshot_digest: string
+  wsid: string
+  plan_id: string
+  task_id: string
+}
+export interface TaskRunSummary {
+  task_run_id: string
+  state: string
+  plan_id: string
+  task_id: string
+  wsid?: string
+  snapshot_digest: string
+  selected_risk_tier: string
+  permission_manifest_digest: string
+  oracle_surface_digest: string
+  test_commit: string
+  implementation_base_commit: string
+  gate1_approval_id: string
+  gate2_approval_id: string
+  tca_approval_id: string
+  gate3_approval_id?: string
+  created_at: string
+  bound_at?: string
+  terminal_at?: string
+  terminal_reason?: string
+  stale_cause?: string
+  latched?: boolean
+  pending_completed?: boolean
+}
+export interface TaskRunStaleResult {
+  task_run_id: string
+  wsid?: string
+  cause: string
+  owner: string
+  runtime_frozen: boolean
+  gate_reconciled: boolean
+  task_run_appended: boolean
+}
+export interface ImplementationEvidence {
+  schema_version: number
+  evidence_id: string
+  task_run_id: string
+  kind: string
+  plan_commit: string
+  base_commit: string
+  head_commit: string
+  executable: string
+  argv: string[]
+  cwd: string
+  exit_code: number
+  stdout_digest: string
+  stderr_digest: string
+  started_at: string
+  finished_at: string
+  result: string
+}
+export interface Gate3PRInput {
+  task_run_id: string
+  owner?: string
+  repo?: string
+  head_branch: string
+  base_branch: string
+  title?: string
+  body?: string
+}
+export interface Gate3PRResult {
+  owner: string
+  repo: string
+  pr_number: number
+  head_oid: string
+  base_oid: string
+  state: string
+}
+export interface Gate3CheckItem {
+  context: string
+  run_name?: string
+  run_id?: number
+  head_sha?: string
+  status: string
+  conclusion?: string
+}
+export interface Gate3ReviewItem {
+  reviewer_login: string
+  permission: string
+  review_id: number
+  state: string
+  reviewed_head_sha: string
+  submitted_at: string
+}
+export interface Gate3Preview {
+  task_run_id: string
+  owner: string
+  repo: string
+  pr_number: number
+  pr_state: string
+  promotion_head: string
+  main_base: string
+  oracle_surface_digest: string
+  required_check_digest?: string
+  provenance_digest?: string
+  ready: boolean
+  issues?: string[]
+  checks?: Gate3CheckItem[]
+  reviews?: Gate3ReviewItem[]
+  evidence?: ImplementationEvidence[]
+  required_check_manifest_err?: string
+  provenance_err?: string
+}
+export interface Gate3SubmitInput {
+  task_run_id: string
+  pr_number: number
+  owner?: string
+  repo?: string
+}
+export interface TaskRunBindings {
+  StartTaskRunSession(spec: TaskRunCreateSpec): Promise<TaskRunStartResult>
+  ResumeTaskRunSession(wsid: string, prompt: string, recordCase: string): Promise<TaskRunStartResult>
+  ListTaskRuns(): Promise<TaskRunSummary[]>
+  GetTaskRun(taskRunID: string): Promise<TaskRunSummary>
+  DetectTaskRunStale(): Promise<TaskRunStaleResult[]>
+  RunImplementationEvidence(taskRunID: string, headRef: string): Promise<ImplementationEvidence>
+  ListImplementationEvidence(taskRunID: string): Promise<ImplementationEvidence[]>
+  EnsureTaskRunPullRequest(input: Gate3PRInput): Promise<Gate3PRResult>
+  GetGate3Preview(taskRunID: string, prNumber: number, owner: string, repo: string): Promise<Gate3Preview>
+  SubmitGate3(input: Gate3SubmitInput): Promise<string>
 }

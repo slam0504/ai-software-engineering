@@ -23,7 +23,11 @@ export function ConfirmWorkspace(arg1:string):Promise<void>;
 
 export function CreateSession(arg1:string,arg2:string):Promise<string>;
 
+export function DetectTaskRunStale():Promise<Array<main.TaskRunStaleResultDTO>>;
+
 export function EndSession(arg1:string):Promise<void>;
+
+export function EnsureTaskRunPullRequest(arg1:main.Gate3PRInputDTO):Promise<main.Gate3PRResultDTO>;
 
 export function EscalationAck(arg1:string):Promise<void>;
 
@@ -43,7 +47,15 @@ export function GateDecisionContext(arg1:string):Promise<main.GateDecisionContex
 
 export function GateList():Promise<Array<main.GateEntryDTO>>;
 
+export function GetGate3Preview(arg1:string,arg2:number,arg3:string,arg4:string):Promise<main.Gate3PreviewDTO>;
+
+export function GetTaskRun(arg1:string):Promise<main.TaskRunSummaryDTO>;
+
+export function ListImplementationEvidence(arg1:string):Promise<Array<main.ImplementationEvidenceDTO>>;
+
 export function ListSessions():Promise<Array<main.SessionInfo>>;
+
+export function ListTaskRuns():Promise<Array<main.TaskRunSummaryDTO>>;
 
 export function ListWorkspace(arg1:string):Promise<Array<main.FileNode>>;
 
@@ -87,7 +99,11 @@ export function RestartCodexServerRecorded(arg1:string):Promise<void>;
 
 export function RestoreViews():Promise<Record<string, main.RestoredView>>;
 
+export function ResumeTaskRunSession(arg1:string,arg2:string,arg3:string):Promise<main.TaskRunStartResultDTO>;
+
 export function RunEvidence(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<string>;
+
+export function RunImplementationEvidence(arg1:string,arg2:string):Promise<main.ImplementationEvidenceDTO>;
 
 export function SendMessage(arg1:string,arg2:string):Promise<void>;
 
@@ -105,7 +121,11 @@ export function StartLogin(arg1:string):Promise<void>;
 
 export function StartSession(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<void>;
 
+export function StartTaskRunSession(arg1:main.TaskRunCreateSpecDTO):Promise<main.TaskRunStartResultDTO>;
+
 export function SubmitForApproval():Promise<string>;
+
+export function SubmitGate3(arg1:main.Gate3SubmitInputDTO):Promise<string>;
 
 export function SubmitPlanForApproval(arg1:string):Promise<string>;
 

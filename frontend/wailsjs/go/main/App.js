@@ -34,8 +34,16 @@ export function CreateSession(arg1, arg2) {
   return window['go']['main']['App']['CreateSession'](arg1, arg2);
 }
 
+export function DetectTaskRunStale() {
+  return window['go']['main']['App']['DetectTaskRunStale']();
+}
+
 export function EndSession(arg1) {
   return window['go']['main']['App']['EndSession'](arg1);
+}
+
+export function EnsureTaskRunPullRequest(arg1) {
+  return window['go']['main']['App']['EnsureTaskRunPullRequest'](arg1);
 }
 
 export function EscalationAck(arg1) {
@@ -74,8 +82,24 @@ export function GateList() {
   return window['go']['main']['App']['GateList']();
 }
 
+export function GetGate3Preview(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['GetGate3Preview'](arg1, arg2, arg3, arg4);
+}
+
+export function GetTaskRun(arg1) {
+  return window['go']['main']['App']['GetTaskRun'](arg1);
+}
+
+export function ListImplementationEvidence(arg1) {
+  return window['go']['main']['App']['ListImplementationEvidence'](arg1);
+}
+
 export function ListSessions() {
   return window['go']['main']['App']['ListSessions']();
+}
+
+export function ListTaskRuns() {
+  return window['go']['main']['App']['ListTaskRuns']();
 }
 
 export function ListWorkspace(arg1) {
@@ -162,8 +186,16 @@ export function RestoreViews() {
   return window['go']['main']['App']['RestoreViews']();
 }
 
+export function ResumeTaskRunSession(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ResumeTaskRunSession'](arg1, arg2, arg3);
+}
+
 export function RunEvidence(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['RunEvidence'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function RunImplementationEvidence(arg1, arg2) {
+  return window['go']['main']['App']['RunImplementationEvidence'](arg1, arg2);
 }
 
 export function SendMessage(arg1, arg2) {
@@ -198,8 +230,16 @@ export function StartSession(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['StartSession'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function StartTaskRunSession(arg1) {
+  return window['go']['main']['App']['StartTaskRunSession'](arg1);
+}
+
 export function SubmitForApproval() {
   return window['go']['main']['App']['SubmitForApproval']();
+}
+
+export function SubmitGate3(arg1) {
+  return window['go']['main']['App']['SubmitGate3'](arg1);
 }
 
 export function SubmitPlanForApproval(arg1) {

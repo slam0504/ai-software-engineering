@@ -235,12 +235,9 @@ func TestGateSubmitHoldsWorkflowMu(t *testing.T) {
 	}
 }
 
-// TestEnsureGateRegistersGate3Promotion——B6 Task 6：ensureGate() 的
-// registry 必須同時證明兩件事（owner 明訂）：
-//  1. "gate3_promotion" 已註冊（registry 含該 key）；
-//  2. nil deps（app.go 以零值 gatepolicy.Gate3Deps{} 註冊）對 approved
-//     決議 fail closed——只證明「已註冊」不夠，還要證明註冊的是真的沒
-//     接線、不可能誤放行的 policy 實例。
+// TestEnsureGateRegistersGate3Promotion——ensureGate() 的 registry 必須
+// 證明 "gate3_promotion" 已註冊且接入 C1 gate3Deps，對缺少 binding 或
+// 不存在的 TaskRun 的 approved 決議皆 fail closed、不得誤放行或 panic。
 func TestEnsureGateRegistersGate3Promotion(t *testing.T) {
 	a, _ := newTestApp(t)
 	if _, err := a.ensureGate(); err != nil {
@@ -250,10 +247,20 @@ func TestEnsureGateRegistersGate3Promotion(t *testing.T) {
 	if !ok {
 		t.Fatal(`registry 缺 "gate3_promotion"`)
 	}
-	req := gate.GateRequest{Gate: "gate3_promotion", Subject: "taskrun:01ARZ3NDEKTSV4RRFFQ69G5FAV"}
-	if _, err := policy.BuildDecision(req, "approved", gate.DecisionInput{}); err == nil ||
-		!strings.Contains(err.Error(), "not wired") {
-		t.Fatalf("registry 註冊的 gate3_promotion 應為 nil-deps 版本、approved 決議 fail closed 且錯誤具名：%v", err)
+	reqNoBindings := gate.GateRequest{Gate: "gate3_promotion", Subject: "taskrun:01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+	if _, err := policy.BuildDecision(reqNoBindings, "approved", gate.DecisionInput{}); err == nil {
+		t.Fatal("缺少 task_run binding 的 approved 決議應 fail closed")
+	}
+	reqMissingTR := gate.GateRequest{
+		Gate:    "gate3_promotion",
+		Subject: "taskrun:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		Bindings: []gate.Binding{
+			{Kind: "task_run", Ref: "taskrun:01ARZ3NDEKTSV4RRFFQ69G5FAV", Digest: "sha256:" + strings.Repeat("a", 64)},
+		},
+	}
+	if _, err := policy.BuildDecision(reqMissingTR, "approved", gate.DecisionInput{}); err == nil ||
+		!strings.Contains(err.Error(), "gate3 重驗(1) taskrun") {
+		t.Fatalf("已接線的 gate3_promotion 對不存在 TaskRun 的 approved 決議應 fail closed：%v", err)
 	}
 }
 

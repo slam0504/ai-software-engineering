@@ -26,16 +26,30 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/slam0504/sdlc-workbench/internal/plan"
 	"github.com/slam0504/sdlc-workbench/internal/spec"
+)
+
+// ErrUntrustedTarget is returned when an implementation evidence repo root,
+// target path, or command falls outside the local repo trust boundary.
+var ErrUntrustedTarget = errors.New("evidence: tca target outside trust boundary")
+
+var (
+	reURLScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+	reSCPRemote = regexp.MustCompile(`^[^/\s\\]+@[^/\s\\:]+:`)
 )
 
 const (
@@ -477,4 +491,261 @@ func (c *limitedCapture) Bytes() []byte {
 	out := make([]byte, len(c.buf))
 	copy(out, c.buf)
 	return out
+}
+
+func validateTrustedRepo(repoRoot string) (string, error) {
+	if repoRoot == "" {
+		return "", fmt.Errorf("%w: repo root must not be empty", ErrUntrustedTarget)
+	}
+	if err := checkUntrustedTargetSyntax("repo root", repoRoot); err != nil {
+		return "", err
+	}
+	if hasTraversalSegment(repoRoot) {
+		return "", fmt.Errorf("%w: repo root %q contains path traversal", ErrUntrustedTarget, repoRoot)
+	}
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve repo root %q: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	linfo, err := os.Lstat(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: repo root %q is not an accessible local directory: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: repo root %q must not be a symlink", ErrUntrustedTarget, repoRoot)
+	}
+	if !linfo.IsDir() {
+		return "", fmt.Errorf("%w: repo root %q is not a local directory", ErrUntrustedTarget, repoRoot)
+	}
+	canonicalRoot, err := validateTrustedTarget(absRoot, ".")
+	if err != nil {
+		return "", err
+	}
+	gitEntry := filepath.Join(canonicalRoot, ".git")
+	if _, err := os.Lstat(gitEntry); err != nil {
+		return "", fmt.Errorf("%w: repo root %q is not a local git repository", ErrUntrustedTarget, repoRoot)
+	}
+	if _, err := validateTrustedTarget(canonicalRoot, ".git"); err != nil {
+		return "", fmt.Errorf("%w: repo .git entry escapes boundary: %v", ErrUntrustedTarget, err)
+	}
+	return canonicalRoot, nil
+}
+
+func validateTrustedStatePath(label, p string) error {
+	if p == "" {
+		return fmt.Errorf("%w: %s must not be empty", ErrUntrustedTarget, label)
+	}
+	if err := checkUntrustedTargetSyntax(label, p); err != nil {
+		return err
+	}
+	if hasTraversalSegment(p) {
+		return fmt.Errorf("%w: %s %q contains path traversal", ErrUntrustedTarget, label, p)
+	}
+	return nil
+}
+
+func validateTrustedIdentifier(label, val string) error {
+	if val == "" {
+		return fmt.Errorf("%w: %s must not be empty", ErrUntrustedTarget, label)
+	}
+	if err := checkUntrustedTargetSyntax(label, val); err != nil {
+		return err
+	}
+	if hasTraversalSegment(val) || strings.ContainsAny(val, `/\`) {
+		return fmt.Errorf("%w: %s %q contains invalid path separator or traversal", ErrUntrustedTarget, label, val)
+	}
+	return nil
+}
+
+func validateTrustedCommitRef(label, ref string) error {
+	if ref == "" {
+		return fmt.Errorf("%w: %s must not be empty", ErrUntrustedTarget, label)
+	}
+	if err := checkUntrustedTargetSyntax(label, ref); err != nil {
+		return err
+	}
+	if hasTraversalSegment(ref) || strings.Contains(ref, "..") {
+		return fmt.Errorf("%w: %s %q contains path traversal or range syntax", ErrUntrustedTarget, label, ref)
+	}
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("%w: %s %q must not start with '-'", ErrUntrustedTarget, label, ref)
+	}
+	return nil
+}
+
+func validateTrustedTarget(repoRoot, target string) (string, error) {
+	if repoRoot == "" {
+		return "", fmt.Errorf("%w: repo root must not be empty", ErrUntrustedTarget)
+	}
+	if target == "" {
+		return "", fmt.Errorf("%w: target must not be empty", ErrUntrustedTarget)
+	}
+	if err := checkUntrustedTargetSyntax("repo root", repoRoot); err != nil {
+		return "", err
+	}
+	if err := checkUntrustedTargetSyntax("target", target); err != nil {
+		return "", err
+	}
+	if hasTraversalSegment(target) {
+		return "", fmt.Errorf("%w: target %q contains path traversal", ErrUntrustedTarget, target)
+	}
+	if hasTraversalSegment(repoRoot) {
+		return "", fmt.Errorf("%w: repo root %q contains path traversal", ErrUntrustedTarget, repoRoot)
+	}
+
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve repo root %q: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: canonicalize repo root %q: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	rootInfo, err := os.Stat(canonicalRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return "", fmt.Errorf("%w: repo root %q is not an accessible local directory", ErrUntrustedTarget, repoRoot)
+	}
+
+	var candidate string
+	if filepath.IsAbs(target) || strings.HasPrefix(target, `\`) {
+		candidate = filepath.Clean(target)
+	} else {
+		candidate = filepath.Join(canonicalRoot, filepath.FromSlash(strings.ReplaceAll(target, `\`, "/")))
+	}
+
+	return resolveWithinCanonicalRoot(canonicalRoot, target, candidate)
+}
+
+func validateTrustedCommand(repoRoot string, cmd plan.Command) error {
+	if cmd.Executable == "" {
+		return fmt.Errorf("%w: command executable must not be empty", ErrUntrustedTarget)
+	}
+	if err := validateCommandToken(repoRoot, "executable", cmd.Executable, true); err != nil {
+		return err
+	}
+	for i, arg := range cmd.Argv {
+		label := fmt.Sprintf("argv[%d]", i)
+		if err := validateCommandToken(repoRoot, label, arg, false); err != nil {
+			return err
+		}
+		if _, val, hasEq := strings.Cut(arg, "="); hasEq && val != "" {
+			if err := validateCommandToken(repoRoot, label+" value", val, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateCommandToken(repoRoot, label, token string, isExecutable bool) error {
+	if err := checkUntrustedTargetSyntax(label, token); err != nil {
+		return err
+	}
+	if hasTraversalSegment(token) {
+		return fmt.Errorf("%w: %s %q contains path traversal", ErrUntrustedTarget, label, token)
+	}
+
+	isAbs := filepath.IsAbs(token) || strings.HasPrefix(token, "/") || strings.HasPrefix(token, `\`)
+	hasPathSep := strings.ContainsAny(token, `/\`)
+
+	if isAbs {
+		if repoRoot == "" {
+			return fmt.Errorf("%w: %s %q uses external absolute path outside repo trust boundary", ErrUntrustedTarget, label, token)
+		}
+		if _, err := validateTrustedTarget(repoRoot, token); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	if repoRoot != "" {
+		if isExecutable && hasPathSep {
+			if _, err := validateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+			return nil
+		}
+		if strings.HasPrefix(token, "./") || strings.HasPrefix(token, `.\`) || hasPathSep {
+			if _, err := validateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+			return nil
+		}
+		if _, lerr := os.Lstat(filepath.Join(repoRoot, token)); lerr == nil {
+			if _, err := validateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkUntrustedTargetSyntax(label, s string) error {
+	if strings.ContainsRune(s, 0) {
+		return fmt.Errorf("%w: %s contains NUL byte", ErrUntrustedTarget, label)
+	}
+	if strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//") {
+		return fmt.Errorf("%w: %s %q uses untrusted UNC/network path", ErrUntrustedTarget, label, s)
+	}
+	if reURLScheme.MatchString(s) || strings.Contains(s, "://") {
+		return fmt.Errorf("%w: %s %q uses untrusted remote URL", ErrUntrustedTarget, label, s)
+	}
+	if reSCPRemote.MatchString(s) {
+		return fmt.Errorf("%w: %s %q uses untrusted remote target", ErrUntrustedTarget, label, s)
+	}
+	return nil
+}
+
+func hasTraversalSegment(s string) bool {
+	normalized := strings.ReplaceAll(s, `\`, "/")
+	return slices.Contains(strings.Split(normalized, "/"), "..")
+}
+
+func isWithinCanonicalRoot(canonicalRoot, candidate string) bool {
+	return candidate == canonicalRoot || strings.HasPrefix(candidate, canonicalRoot+string(filepath.Separator))
+}
+
+func resolveWithinCanonicalRoot(canonicalRoot, originalTarget, candidate string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err == nil {
+		if !isWithinCanonicalRoot(canonicalRoot, resolved) {
+			return "", fmt.Errorf("%w: target %q resolves to %q outside repo root %q", ErrUntrustedTarget, originalTarget, resolved, canonicalRoot)
+		}
+		return resolved, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: target %q cannot be resolved safely: %v", ErrUntrustedTarget, originalTarget, err)
+	}
+
+	cur := candidate
+	var relTail []string
+	for {
+		_, lerr := os.Lstat(cur)
+		if lerr == nil {
+			resolvedAncestor, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "", fmt.Errorf("%w: target %q traverses dangling or unresolvable symlink %q", ErrUntrustedTarget, originalTarget, cur)
+			}
+			if !isWithinCanonicalRoot(canonicalRoot, resolvedAncestor) {
+				return "", fmt.Errorf("%w: target %q resolves via %q to %q outside repo root %q", ErrUntrustedTarget, originalTarget, cur, resolvedAncestor, canonicalRoot)
+			}
+			out := resolvedAncestor
+			for i := len(relTail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, relTail[i])
+			}
+			if !isWithinCanonicalRoot(canonicalRoot, out) {
+				return "", fmt.Errorf("%w: target %q escapes repo root %q", ErrUntrustedTarget, originalTarget, canonicalRoot)
+			}
+			return out, nil
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: lstat %q: %v", ErrUntrustedTarget, cur, lerr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("%w: target %q outside repo root %q", ErrUntrustedTarget, originalTarget, canonicalRoot)
+		}
+		relTail = append(relTail, filepath.Base(cur))
+		cur = parent
+	}
 }

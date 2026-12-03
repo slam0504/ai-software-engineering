@@ -31,6 +31,7 @@ import (
 	"github.com/slam0504/sdlc-workbench/internal/contract"
 	"github.com/slam0504/sdlc-workbench/internal/escalation"
 	"github.com/slam0504/sdlc-workbench/internal/evidence"
+	"github.com/slam0504/sdlc-workbench/internal/forge"
 	"github.com/slam0504/sdlc-workbench/internal/gate"
 	"github.com/slam0504/sdlc-workbench/internal/gatepolicy"
 	"github.com/slam0504/sdlc-workbench/internal/journal"
@@ -41,6 +42,7 @@ import (
 	"github.com/slam0504/sdlc-workbench/internal/replayindex"
 	"github.com/slam0504/sdlc-workbench/internal/singleinstance"
 	"github.com/slam0504/sdlc-workbench/internal/spec"
+	"github.com/slam0504/sdlc-workbench/internal/taskrun"
 	"github.com/slam0504/sdlc-workbench/internal/wirelog"
 	"github.com/slam0504/sdlc-workbench/internal/wsregistry"
 )
@@ -637,6 +639,20 @@ type App struct {
 	// 類同樣要取 workflowMu 的操作來模擬「按下與讀取之間換版」而不致死鎖，
 	// 見 RunEvidence 函式 doc。
 	runEvidenceCASHook func()
+
+	// C1a/C1b: TaskRun domain service, separate append-only journal (<stateDir>/taskruns.jsonl),
+	// Forge adapter configuration/hooks, and workflowMu-scoped Gate 3 verify context.
+	taskRunSvc             *taskrun.Service
+	taskRunJournal         *taskrun.Journal
+	taskRunOnce            sync.Once
+	taskRunInitErr         error
+	taskRunStartupRepaired bool
+
+	forgeOverride        forge.Forge
+	forgeBaseURLOverride string
+	forgeTokenOverride   string
+	forgeRepoOverride    *forge.RepoID
+	activeGate3Ctx       *gate3VerifyContext
 }
 
 // assistGen：單一 SpecAssist 一次性執行的 generation（correlation 貫穿其全部事件）。
@@ -860,6 +876,10 @@ func (a *App) CreateSession(provider, taskLabel string) (string, error) {
 //  3. CommitCreate 失敗、DeleteUncommitted 也失敗：**不** AbortCreate、保留
 //     名額、該 provider 進 create-degraded latch（見 setCreateDegraded）。
 func (a *App) createSession(provider, taskLabel string) (string, error) {
+	return a.createSessionImpl(provider, taskLabel)
+}
+
+func (a *App) createSessionImpl(provider, taskLabel string) (string, error) {
 	// provider 白名單（同 StartSession／SendMessage／EndSession 的既有 guard）：
 	// 未知 provider 若放行，會被 Put 寫進 durable registry，重啟後 RestoreDormant
 	// 拿到無人能接手的 provider，那筆 entry 永久卡住。
@@ -948,7 +968,9 @@ type SessionInfo struct {
 	// phase（starting／active／ending／resetting，那是 Manager 內部的 lifecycle
 	// 狀態機，沒有對外出口）。與 conversation lane 的 state_change envelope 同一個
 	// reducer，前端因此可以直接覆寫、值域一致。Available=false 時為空字串。
-	State string `json:"state"`
+	State          string `json:"state"`
+	TaskRunID      string `json:"task_run_id,omitempty"`
+	SnapshotDigest string `json:"snapshot_digest,omitempty"`
 }
 
 // ListSessions：Wails binding 的固定形狀——開交易 → defer 收尾 → 呼叫實作。
@@ -978,6 +1000,7 @@ func (a *App) listSessions() ([]SessionInfo, error) {
 		info := SessionInfo{
 			WSID: e.WSID, Provider: e.Provider, TaskLabel: e.TaskLabel,
 			ResumeSessionID: e.ResumeSessionID, CreatedAt: e.CreatedAt,
+			TaskRunID: e.TaskRunID, SnapshotDigest: e.SnapshotDigest,
 		}
 		if st, err := a.manager.State(appcore.WSID(e.WSID)); err == nil {
 			info.Available, info.State = true, string(st)
@@ -2359,6 +2382,9 @@ func (a *App) startupAfterWriters() {
 	if _, statErr := os.Stat(filepath.Join(a.stateDir, "gate.jsonl")); statErr == nil {
 		a.reconcileGate1NotifyOnly()
 	}
+	if _, statErr := os.Stat(filepath.Join(a.stateDir, "taskruns.jsonl")); statErr == nil {
+		a.startupRepairTaskRuns()
+	}
 }
 
 // legacyStateNames：M3b 之前落在 workspaceDir/.workbench、本次改綁 a.stateDir 的
@@ -3057,6 +3083,7 @@ func (a *App) shutdown(ctx context.Context) {
 	// registry → 關 audit writer → 釋放 lease。registry 排在 audit 之前，遲到的
 	// Bind 才有地方留下 ErrRegistryClosed 那筆稽核。
 	a.closeSessionRegistry()
+	a.closeTaskRunJournal()
 	a.closeAuditWriter()
 	// 釋放之後把 a.lease 設 nil：lease 是 capability，收掉之後任何 writer
 	// 初始化都必須重新取得（Lock.Held() 在 Release 之後為 false，這裡再補一層
@@ -4098,7 +4125,7 @@ func (a *App) ensureGate() (*gate.Service, error) {
 				currentPlanManifest, currentSpecManifest, currentRiskPolicyDigest, currentPermissionManifest),
 			"test_contract_approval": gatepolicy.NewTCAPolicy(appEvidenceStore{a: a}, appGateReader{a: a},
 				a.planLoader, a.planGit, currentOracleDigest),
-			"gate3_promotion": gatepolicy.NewGate3Policy(gatepolicy.Gate3Deps{}),
+			"gate3_promotion": gatepolicy.NewGate3Policy(a.gate3Deps()),
 		}
 		a.gateReg = reg // Task 24：submitGateRequest 的 §3.8 (2) pre-validation 用
 		a.gateSvc = gate.NewService(j, reg, ulidFn, nowFn, gateEmitter{a})
@@ -5954,6 +5981,11 @@ func (a *App) gateListReconciled() ([]GateEntryDTO, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.hasTaskRunStore() {
+		if rerr := a.reconcileTaskRunLocked(); rerr != nil {
+			return nil, rerr
+		}
+	}
 	entries, err := svc.List()
 	if err != nil {
 		return nil, err
@@ -6058,6 +6090,9 @@ func (a *App) gateDecide(approvalID, decision, reason string, riskSelections []g
 	if err := a.reconcileLocked(svc); err != nil { // 1. reconcile bindings（含 §3.8 stale／journal-degraded 補建）
 		return err
 	}
+	a.activeGate3Ctx = a.prepareGate3VerifyContext(approvalID)
+	defer func() { a.activeGate3Ctx = nil }()
+
 	prepared, err := svc.PrepareDecision(approvalID, decision, reason, approver,
 		gate.DecisionInput{RiskSelections: riskSelections}) // 2. 硬性 validator＋approved 的 current-binding validation
 	if err != nil {
@@ -6090,7 +6125,34 @@ func (a *App) gateDecide(approvalID, decision, reason string, riskSelections []g
 	if h := a.decideBarrierHook; h != nil { // 測試 seam：blocker 檢查後、append 前
 		h()
 	}
-	return svc.CommitDecision(prepared) // 4. append
+	var pendingTaskRunID string
+	if prepared.Record.Gate == "gate3_promotion" && prepared.Record.Decision == "approved" {
+		trID, ok := strings.CutPrefix(prepared.Record.Subject, "taskrun:")
+		if !ok || trID == "" {
+			return fmt.Errorf("gate3: invalid subject %q", prepared.Record.Subject)
+		}
+		trSvc, terr := a.ensureTaskRun()
+		if terr != nil {
+			return terr
+		}
+		if merr := trSvc.MarkPendingCompleted(trID); merr != nil {
+			return merr
+		}
+		pendingTaskRunID = trID
+	}
+	if err := svc.CommitDecision(prepared); err != nil { // 4. append
+		return err
+	}
+	if pendingTaskRunID != "" {
+		trSvc, terr := a.ensureTaskRun()
+		if terr != nil {
+			return terr
+		}
+		if cerr := trSvc.CompleteTaskRun(pendingTaskRunID, prepared.Record.ApprovalID); cerr != nil {
+			return cerr
+		}
+	}
+	return nil
 }
 
 // ---- Escalation inbox（Task 24：spec §3.8／§3.10）----
@@ -6145,6 +6207,11 @@ func scopeForSubject(gateName, subject string) string {
 			return "tca:" + rest
 		}
 		return "tca:" + subject
+	case "gate3_promotion":
+		if rest, ok := strings.CutPrefix(subject, "taskrun:"); ok {
+			return "gate3:" + rest
+		}
+		return "gate3:" + subject
 	default:
 		return "workspace"
 	}
@@ -6215,6 +6282,11 @@ func (a *App) escBlockingForLocked(scope string) ([]escalation.Entry, error) {
 // gate.Service 持內部 mu 時發出，hook 內回讀 gate（Lookup 補 gate/subject）
 // 必死鎖，且事件是通知層、掃描才符合「啟動／讀取補建」的冪等語意。
 func (a *App) reconcileLocked(svc *gate.Service) error {
+	if a.hasTaskRunStore() {
+		if err := a.reconcileTaskRunLocked(); err != nil {
+			return err
+		}
+	}
 	entries, err := svc.List()
 	if err != nil {
 		return err
@@ -7185,6 +7257,13 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 	if err := a.requireWorkspaceConfirmed("start_session", string(prov), wsid); err != nil {
 		return err
 	}
+	var taskRunID, taskRunSettingsJSON string
+	if trCtx, trID, ok, rerr := a.prepareTaskRunResumeContext(wsid, prov); rerr != nil {
+		return rerr
+	} else if ok {
+		taskRunID = trID
+		taskRunSettingsJSON = trCtx.SettingsJSON
+	}
 	if resume == "" { // 第三輪 P1-3：view 未被 New 清除時自動接續（plan D6 resume 意圖）
 		resume = a.registryResume(w)
 	}
@@ -7197,7 +7276,7 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 	}
 	switch prov {
 	case contract.ProviderClaude:
-		commit, serr := a.startClaude(w, prompt, resume, recordCase)
+		commit, serr := a.startClaudeWithOptions(w, prompt, resume, recordCase, taskRunSettingsJSON, taskRunID, nil)
 		if serr != nil {
 			_ = a.manager.RejectSubmit(w, id)
 			return serr
@@ -7214,6 +7293,11 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 		commit(aerr == nil) // 自然結束 goroutine 據此決定走 EndSessionFlow 或直接清理
 		if aerr == nil {    // Accept 成功才 commit（staged candidate；D6）
 			a.commitSessionIdentity(w, contract.ProviderClaude, a.hostSessionID(host), taskLabel)
+			if taskRunID != "" && a.taskRunSvc != nil {
+				if berr := a.taskRunSvc.CommitEntryBinding(taskRunID); berr != nil {
+					a.noteRegistryWriteResult(w, contract.ProviderClaude, "commit_taskrun_binding", berr)
+				}
+			}
 		}
 		return aerr
 	default: // codex
@@ -7491,6 +7575,10 @@ func (a *App) removeSession(wsid string) error {
 		return fmt.Errorf("app: remove session %s: %w（slot 保留，可重試移除；未觸碰 approval／檔案）", wsid, err)
 	}
 
+	if err := a.abandonTaskRunOnRemove(wsid); err != nil {
+		return fmt.Errorf("app: remove session %s: %w（slot 保留，可重試移除；未觸碰 approval／檔案）", wsid, err)
+	}
+
 	a.removeStep("deny_approvals")
 	denyErr := a.denyApprovalsForRemove(w)
 
@@ -7595,23 +7683,94 @@ func approvalTimeout() time.Duration { return approval.BrokerTimeout() }
 // 可以在鎖外安全讀取這些欄位。這條規約靠「publish 之前啟動的兩條 pump goroutine
 // 都拿不到 host 指標」維持——它們只收窄值與兩個在 a.mu 下操作的 closure。
 // start 失敗時 host 從未進 registry，rollback 只需關 broker ＋ 歸還 socket 槽位。
-func (a *App) startClaude(w appcore.WSID, prompt, resume, recordCase string) (func(accepted bool), error) {
-	cwd, err := claude.NormalizeCWD(a.workspaceDir)
+type claudePrealloc struct {
+	host *sessionHost
+}
+
+func (p *claudePrealloc) cleanup(a *App) {
+	if p == nil || p.host == nil {
+		return
+	}
+	if p.host.broker != nil {
+		_ = p.host.broker.Close()
+	}
+	a.releaseSockIndex(p.host)
+	if p.host.mcpPath != "" {
+		_ = os.Remove(p.host.mcpPath)
+	}
+}
+
+func (a *App) allocateClaudeResources(w appcore.WSID, taskRunID string) (*claudePrealloc, error) {
+	host := &sessionHost{
+		wsid: w, provider: contract.ProviderClaude, sockIndex: -1,
+		mcpPath: filepath.Join(a.stateDir, "mcp-"+string(w)+".json"),
+	}
+	idx, err := a.reserveSockIndex(host)
 	if err != nil {
 		return nil, err
 	}
+	host.sockIndex, host.sockPath = idx, approvalSockPath(a.stateDir, idx)
+	_ = os.Remove(host.sockPath)
+	br, err := approval.NewBroker(host.sockPath, approvalTimeout(), a.auditWriterFor())
+	if err != nil {
+		a.releaseSockIndex(host)
+		return nil, err
+	}
+	host.broker = br
+
+	self, _ := os.Executable()
+	if o := os.Getenv("WORKBENCH_MCP_COMMAND_OVERRIDE"); o != "" {
+		self = o
+	}
+	serverCfg := map[string]any{
+		"type":    "stdio",
+		"command": self,
+		"args":    []string{"mcp-approval", "--socket", host.sockPath},
+	}
+	if taskRunID != "" {
+		serverCfg["env"] = map[string]string{"TASK_RUN_ID": taskRunID}
+	}
+	mcpBytes, merr := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{"workbench": serverCfg},
+	})
+	if merr != nil {
+		_ = br.Close()
+		a.releaseSockIndex(host)
+		return nil, merr
+	}
+	if err := os.WriteFile(host.mcpPath, mcpBytes, 0o644); err != nil {
+		_ = br.Close()
+		a.releaseSockIndex(host)
+		return nil, err
+	}
+	return &claudePrealloc{host: host}, nil
+}
+
+func (a *App) startClaude(w appcore.WSID, prompt, resume, recordCase string) (func(accepted bool), error) {
+	return a.startClaudeWithOptions(w, prompt, resume, recordCase, "", "", nil)
+}
+
+func (a *App) startClaudeWithOptions(w appcore.WSID, prompt, resume, recordCase, settingsJSON, taskRunID string, pre *claudePrealloc) (func(accepted bool), error) {
+	cwd, err := claude.NormalizeCWD(a.workspaceDir)
+	if err != nil {
+		pre.cleanup(a)
+		return nil, err
+	}
 	if a.registry == nil {
+		pre.cleanup(a)
 		return nil, fmt.Errorf("session registry unavailable (startup error: %s)", a.startupErrText())
 	}
 	if resume != "" { // resume mismatch 拒絕：cwd ＋ WSID **兩者都要相符**（§3.3 D1）
 		boundCWD, boundWSID, ok := a.registry.Lookup(resume)
 		if !ok || boundCWD != cwd {
+			pre.cleanup(a)
 			return nil, fmt.Errorf("resume refused: session %s bound to %q, current %q", resume, boundCWD, cwd)
 		}
 		// 只比 cwd 擋得住「resume 到別的工作目錄」，擋不住「resume 到同一個
 		// workspace 裡別人的 session」——後者正是多 session 之後才第一次可達的
 		// 錯接形狀（使用者手動貼一個 id、或 backfill 判準出錯）。fail loud。
 		if boundWSID != "" && boundWSID != string(w) {
+			pre.cleanup(a)
 			return nil, fmt.Errorf("resume refused: session %s belongs to workspace session %s, current %s",
 				resume, boundWSID, w)
 		}
@@ -7624,27 +7783,14 @@ func (a *App) startClaude(w appcore.WSID, prompt, resume, recordCase string) (fu
 				"wsid": string(w), "resume": resume, "cwd": cwd})
 		}
 	}
-	host := &sessionHost{
-		wsid: w, provider: contract.ProviderClaude, sockIndex: -1,
-		mcpPath: filepath.Join(a.stateDir, "mcp-"+string(w)+".json"),
+	if pre == nil {
+		pre, err = a.allocateClaudeResources(w, taskRunID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	// socket 槽位由 free-list 配置，因此同一個 WSID 重啟時新舊 host 必然拿到不同
-	// 路徑——不需要（也不允許）在這裡去關還留在 registry 裡的舊 broker：那是
-	// take-then-dispose 契約禁止的形狀，而且舊 broker 的 listener 一關就會 unlink
-	// socket 檔案，若新舊剛好同路徑，反而會把剛建好的新 socket 刪掉、approval
-	// 靜默失效。舊 host 一律由它自己的 teardown 收（關 broker ＋ 歸還槽位）。
-	idx, err := a.reserveSockIndex(host)
-	if err != nil {
-		return nil, err // fail loud：不降級成共用 socket
-	}
-	host.sockIndex, host.sockPath = idx, approvalSockPath(a.stateDir, idx)
-	_ = os.Remove(host.sockPath) // 前一輪殘留的 socket 檔（行程被 kill 時不會 unlink）
-	br, err := approval.NewBroker(host.sockPath, approvalTimeout(), a.auditWriterFor())
-	if err != nil {
-		a.releaseSockIndex(host)
-		return nil, err
-	}
-	host.broker = br
+	host := pre.host
+	br := host.broker
 	committed := false // 未 commit ownership 的 rollback：後續任何失敗都回收 broker
 	defer func() {
 		if committed {
@@ -7673,15 +7819,7 @@ func (a *App) startClaude(w appcore.WSID, prompt, resume, recordCase string) (fu
 	})
 	go a.pumpApprovals(w, contract.ProviderClaude, br, sessionID)
 
-	self, _ := os.Executable()
-	if o := os.Getenv("WORKBENCH_MCP_COMMAND_OVERRIDE"); o != "" { // A6 注入點
-		self = o
-	}
 	mcpCfg := host.mcpPath
-	cfg := fmt.Sprintf(`{"mcpServers":{"workbench":{"type":"stdio","command":%q,"args":["mcp-approval","--socket",%q]}}}`, self, host.sockPath)
-	if err := os.WriteFile(mcpCfg, []byte(cfg), 0o644); err != nil {
-		return nil, err
-	}
 
 	var rec *recorder.Recorder
 	var lease *appcore.RecordingLease
@@ -7692,12 +7830,21 @@ func (a *App) startClaude(w appcore.WSID, prompt, resume, recordCase string) (fu
 		}
 	}
 
+	effectiveSettings := settingsJSON
+	if effectiveSettings == "" {
+		// Backward-compatible fallback for non-TaskRun casual sessions.
+		effectiveSettings = `{"permissions":{"defaultMode":"default","ask":["Bash(touch *)"]}}`
+	}
+	env := a.childEnv()
+	if taskRunID != "" {
+		env = append(env, "TASK_RUN_ID="+taskRunID, "WORKBENCH_TASK_RUN_ID="+taskRunID)
+	}
+
 	sess, err := claude.Start(a.ctx, claude.Config{
 		Binary: a.claudeCLIPath(), CWD: cwd, Prompt: prompt, Resume: resume,
 		MCPConfigPath: mcpCfg, PermissionPromptTool: "mcp__workbench__approval_prompt",
-		// ask 優先於 allow、defaultMode 蓋掉使用者環境的 plan 預設
-		SettingsJSON: `{"permissions":{"defaultMode":"default","ask":["Bash(touch *)"]}}`,
-		Env:          a.childEnv(),
+		SettingsJSON: effectiveSettings,
+		Env:          env,
 		MultiTurn:    true, // M1：stdin 保持開啟，SendMessage 逐輪送 user message
 	})
 	if err != nil {
