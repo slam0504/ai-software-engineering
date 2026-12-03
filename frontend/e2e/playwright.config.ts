@@ -36,7 +36,7 @@ export default defineConfig({
   // （collectFilesForProject 對 testMatch／testIgnore 都套用同一個
   // matcher，lib/runner/index.js:2237-2244）。不排除的話 default 入口會
   // 誤收 gates spec。
-  testIgnore: ['controls/**', 'scenarios/**', 'gates/**'],
+  testIgnore: ['controls/**', 'scenarios/**', 'gates/**', 'sc4/**'],
   fullyParallel: false,
   workers: 1,
   retries: 0,
