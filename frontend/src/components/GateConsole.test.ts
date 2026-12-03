@@ -395,4 +395,62 @@ describe('GateConsole', () => {
     })
     expect(w.find('[data-test=stale-section]').exists()).toBe(false)
   })
+
+  it('shows expired badge and renders terminal_cause when present', () => {
+    const w = mountWithI18n(GateConsole, {
+      props: {
+        entries: [{
+          approval_id: 'G3-EXP',
+          state: 'expired',
+          gate: 'gate3_promotion',
+          subject: 'taskrun:TR-1',
+          terminal_cause: 'gate3 re-verify mismatch: PR head changed',
+        }],
+        decide: vi.fn(),
+      },
+    })
+    const badge = w.find('[data-test=badge-G3-EXP]')
+    expect(badge.classes()).toContain('badge-expired')
+    expect(badge.text()).toContain('已過期')
+    const cause = w.find('[data-test=terminal-cause-G3-EXP]')
+    expect(cause.exists()).toBe(true)
+    expect(cause.text()).toContain('gate3 re-verify mismatch: PR head changed')
+  })
+
+  it('omits terminal_cause element when terminal_cause is absent', () => {
+    const w = mountWithI18n(GateConsole, {
+      props: { entries: [{ approval_id: 'A1', state: 'active', gate: 'gate1' }], decide: vi.fn() },
+    })
+    expect(w.find('[data-test=terminal-cause-A1]').exists()).toBe(false)
+  })
+
+  it('renders gate3_promotion metadata bindings cleanly', () => {
+    const w = mountWithI18n(GateConsole, {
+      props: {
+        entries: [{
+          approval_id: 'G3-1',
+          state: 'pending',
+          gate: 'gate3_promotion',
+          subject: 'taskrun:TR-1',
+          bindings: [
+            { kind: 'task_run', ref: 'taskrun:TR-1', digest: 'sha256:' + '1'.repeat(64) },
+            { kind: 'promotion_head', ref: 'pr:42', digest: 'git:sha1:' + '2'.repeat(40) },
+            { kind: 'main_base', ref: 'octo/repo#42', digest: 'git:sha1:' + '3'.repeat(40) },
+            { kind: 'oracle_surface', ref: 'a'.repeat(40), digest: 'sha256:' + '6'.repeat(64) },
+            { kind: 'required_check_manifest', ref: 'octo/repo#42', digest: 'sha256:' + '4'.repeat(64) },
+            { kind: 'review_evidence_provenance', ref: 'pr:42', digest: 'sha256:' + '5'.repeat(64) },
+          ],
+        }],
+        decide: vi.fn(),
+      },
+    })
+    expect(w.find('[data-test=gate3-section-G3-1]').exists()).toBe(true)
+    expect(w.find('[data-test=gate3-task_run-G3-1]').text()).toContain('taskrun:TR-1')
+    expect(w.find('[data-test=gate3-promotion_head-G3-1]').text()).toContain('pr:42')
+    expect(w.find('[data-test=gate3-main_base-G3-1]').text()).toContain('octo/repo#42')
+    expect(w.find('[data-test=gate3-oracle_surface-G3-1]').text()).toContain('a'.repeat(40))
+    expect(w.find('[data-test=gate3-oracle_surface-G3-1]').text()).toContain('sha256:66666')
+    expect(w.find('[data-test=gate3-required_check_manifest-G3-1]').text()).toContain('sha256:44444')
+    expect(w.find('[data-test=gate3-review_evidence_provenance-G3-1]').text()).toContain('sha256:55555')
+  })
 })

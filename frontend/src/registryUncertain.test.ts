@@ -57,6 +57,10 @@ const appMocks = vi.hoisted(() => ({
   ReadyAck: vi.fn(async () => {}),
   EscalationList: vi.fn(async () => [] as any[]), EscalationAck: vi.fn(),
   EscalationCreate: vi.fn(), EscalationResolve: vi.fn(),
+  StartTaskRunSession: vi.fn(), ResumeTaskRunSession: vi.fn(),
+  ListTaskRuns: vi.fn(async () => [] as any[]), GetTaskRun: vi.fn(), DetectTaskRunStale: vi.fn(async () => [] as any[]),
+  RunImplementationEvidence: vi.fn(), ListImplementationEvidence: vi.fn(async () => [] as any[]),
+  EnsureTaskRunPullRequest: vi.fn(), GetGate3Preview: vi.fn(), SubmitGate3: vi.fn(),
 }))
 vi.mock('../wailsjs/go/main/App', () => appMocks)
 
@@ -120,7 +124,7 @@ const legacyUnroutable: Envelope = {
 // 上要驗的那幾格。
 const STUBS = {
   GateConsole: true, EscalationInbox: true, SpecWorkspace: true, PlanWorkspace: true,
-  TcaWorkspace: true, EvidenceDetail: true, DiagramPane: true, DagPane: true,
+  TcaWorkspace: true, TaskRunWorkspace: true, EvidenceDetail: true, DiagramPane: true, DagPane: true,
   PreviewPane: true, FileTree: true, ApprovalDialog: true, StatusBar: true,
 }
 

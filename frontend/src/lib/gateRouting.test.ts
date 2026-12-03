@@ -23,6 +23,7 @@ describe('routeEnvelope', () => {
   it('workspace + gate kind → gate', () => {
     expect(routeEnvelope({ scope: 'workspace', kind: 'approval_decision' } as any)).toBe('gate')
     expect(routeEnvelope({ scope: 'workspace', kind: 'binding_stale' } as any)).toBe('gate')
+    expect(routeEnvelope({ scope: 'workspace', kind: 'gate_expired' } as any)).toBe('gate')
   })
   // 迴歸：這三種 workspace 事件此前一律被丟給 gate store，而 applyGateEvent 的
   // 第一行 `if (!id) return` 會靜默丟棄它們——degraded 通知因此到不了使用者。

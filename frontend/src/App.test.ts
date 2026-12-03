@@ -13,7 +13,7 @@ import type { VueWrapper } from '@vue/test-utils'
 const wailsAppMocks = vi.hoisted(() => ({
   CLIInfo: vi.fn(async () => ({})),
   GateDecide: vi.fn(), GateDecisionContext: vi.fn(),
-  GateList: vi.fn(async () => []),
+  GateList: vi.fn(async () => [] as any[]),
   ListSessions: vi.fn(async () => []),
   SpecList: vi.fn(async () => []),
   StartSession: vi.fn(), SendMessage: vi.fn(), EndSession: vi.fn(), NewSession: vi.fn(),
@@ -38,6 +38,10 @@ const wailsAppMocks = vi.hoisted(() => ({
   // A2-1：Spec／Plan 送核與 Plan assist——App.vue 用 withEscalationReload 包裝
   // 這三個綁定，未 mock 時 props('submit')／props('assist') 呼叫會撞 window.go。
   SubmitForApproval: vi.fn(), SubmitPlanForApproval: vi.fn(), PlanAssist: vi.fn(),
+  StartTaskRunSession: vi.fn(), ResumeTaskRunSession: vi.fn(),
+  ListTaskRuns: vi.fn(async () => []), GetTaskRun: vi.fn(), DetectTaskRunStale: vi.fn(async () => []),
+  RunImplementationEvidence: vi.fn(), ListImplementationEvidence: vi.fn(async () => []),
+  EnsureTaskRunPullRequest: vi.fn(), GetGate3Preview: vi.fn(), SubmitGate3: vi.fn(),
 }))
 vi.mock('../wailsjs/go/main/App', () => wailsAppMocks)
 // A2-1：改成 hoisted 物件（原本直接 inline `{ EventsOn: vi.fn() }`）以便測試
@@ -51,10 +55,12 @@ import SessionList from './components/SessionList.vue'
 import SpecWorkspace from './components/SpecWorkspace.vue'
 import PlanWorkspace from './components/PlanWorkspace.vue'
 import TcaWorkspace from './components/TcaWorkspace.vue'
+import TaskRunWorkspace from './components/TaskRunWorkspace.vue'
 import GateConsole from './components/GateConsole.vue'
 import PreviewPane from './components/PreviewPane.vue'
 import FileTree from './components/FileTree.vue'
 import { makeI18n } from './test/i18n'
+import { useGate } from './stores/gate'
 import { useEscalation } from './stores/escalation'
 import { escalation } from '../wailsjs/go/models'
 
@@ -720,5 +726,34 @@ describe('B3b-ready：App shell 的 ReadyAck 接線與失敗不中斷', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('C1c：TaskRunWorkspace 接線與 GateEntry.terminal_cause / Gate 3 同步', () => {
+  it('refreshGate 保留 terminal_cause，且切換到 taskrun 分頁掛載 TaskRunWorkspace、送核 Gate 3 重載 Gate／Escalation／Session', async () => {
+    wailsAppMocks.GateList.mockResolvedValueOnce([
+      { approval_id: 'G3-1', state: 'expired', gate: 'gate3_promotion', subject: 'taskrun:TR-1', terminal_cause: 'PR head mismatch' } as any,
+    ])
+    const pinia = createPinia(); setActivePinia(pinia)
+    const w = shallowMount(App, { global: { plugins: [pinia, makeI18n()] } })
+    await flushPromises()
+
+    expect(useGate().entries['G3-1'].terminal_cause).toBe('PR head mismatch')
+
+    await w.find('[data-test=tab-taskrun]').trigger('click')
+    await flushPromises()
+    const tr = w.findComponent(TaskRunWorkspace)
+    expect(tr.exists()).toBe(true)
+
+    const baseGate = wailsAppMocks.GateList.mock.calls.length
+    const baseEsc = wailsAppMocks.EscalationList.mock.calls.length
+    const baseSess = wailsAppMocks.ListSessions.mock.calls.length
+    wailsAppMocks.SubmitGate3.mockResolvedValueOnce('G3-NEW')
+    await expect((tr.props('submitGate3') as (input: any) => Promise<string>)({ task_run_id: 'TR-1', pr_number: 42 })).resolves.toBe('G3-NEW')
+    await flushPromises()
+
+    expect(wailsAppMocks.GateList).toHaveBeenCalledTimes(baseGate + 1)
+    expect(wailsAppMocks.EscalationList).toHaveBeenCalledTimes(baseEsc + 1)
+    expect(wailsAppMocks.ListSessions).toHaveBeenCalledTimes(baseSess + 1)
   })
 })

@@ -4,7 +4,7 @@ import type { Envelope } from '../types'
 // 三個）。其餘 workspace 事件送進 gate store 只會被 applyGateEvent 的
 // `if (!id) return` 靜默丟掉——replay index degraded、codex dispatch fail loud、
 // codex_broadcast 全部走這條，使用者因此永遠看不到。改以白名單分流。
-const GATE_KINDS = new Set(['gate_request', 'approval_decision', 'binding_stale'])
+const GATE_KINDS = new Set(['gate_request', 'approval_decision', 'binding_stale', 'gate_expired'])
 
 // routeEnvelope：依 scope/purpose/kind 分流 host envelope（§3.4c）。
 // workspace + kind=evidence_run → evidence（Task 22：RunEvidence 的

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/slam0504/sdlc-workbench/internal/gate"
 )
@@ -25,6 +26,10 @@ type Gate3Deps struct {
 	VerifyTaskRun    func(taskRunID, snapshotDigest string) error                    // §5.3(1)
 	VerifyForge      func(promotionHead, mainBase, requiredCheckDigest string) error // §5.3(2)(3)(4)
 	VerifyProvenance func(taskRunID, provenanceDigest, promotionHead string) error   // §5.3(5)
+	// OnTaskRunStale checks whether the linked TaskRun for an approved Gate 3
+	// record has gone STALE (B5 §4.2 / C1a). Returning err != nil fails closed
+	// without producing a StaleCause.
+	OnTaskRunStale func(taskRunID, snapshotDigest string) (stale bool, cause string, err error)
 }
 
 type gate3BindingReq struct {
@@ -101,7 +106,10 @@ func (p *Gate3Policy) BuildDecision(req gate.GateRequest, decision string, input
 	if p.deps.VerifyTaskRun == nil || p.deps.VerifyForge == nil || p.deps.VerifyProvenance == nil {
 		return nil, fmt.Errorf("gate3: dependency not wired（C1 接線前不可決議）")
 	}
-	taskRunID := b["task_run"].Ref[len("taskrun:"):]
+	taskRunID, ok := strings.CutPrefix(b["task_run"].Ref, "taskrun:")
+	if !ok || taskRunID == "" {
+		return nil, fmt.Errorf("gate3: 缺 task_run binding 或 ref 形狀不符：%q", b["task_run"].Ref)
+	}
 	if err := p.deps.VerifyTaskRun(taskRunID, b["task_run"].Digest); err != nil {
 		return nil, fmt.Errorf("gate3 重驗(1) taskrun: %w", err)
 	}
@@ -134,5 +142,29 @@ func (p *Gate3Policy) ReconcileBindings(rec gate.ApprovalRecord) ([]gate.StaleCa
 	if rec.Decision == "" {
 		return nil, nil // pending：決議時重驗承載，不得在此回 cause
 	}
-	return nil, nil // approved record：C1a 接線；骨架期回空
+	if rec.Decision != "approved" {
+		return nil, nil
+	}
+	tr, ok := findBinding(rec.Bindings, "task_run", "")
+	if !ok {
+		return nil, fmt.Errorf("gate3: approved record %s missing task_run binding", rec.ApprovalID)
+	}
+	if !reTaskRunRef.MatchString(tr.Ref) {
+		return nil, fmt.Errorf("gate3: approved record %s malformed task_run ref %q", rec.ApprovalID, tr.Ref)
+	}
+	if p.deps.OnTaskRunStale == nil {
+		return nil, nil
+	}
+	taskRunID := tr.Ref[len("taskrun:"):]
+	stale, cause, err := p.deps.OnTaskRunStale(taskRunID, tr.Digest)
+	if err != nil {
+		return nil, err // fail closed
+	}
+	if stale {
+		if cause == "" {
+			cause = "taskrun stale"
+		}
+		return []gate.StaleCause{{Cause: cause, EvidenceRef: tr.Ref}}, nil
+	}
+	return nil, nil
 }

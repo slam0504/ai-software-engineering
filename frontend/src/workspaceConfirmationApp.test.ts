@@ -35,6 +35,10 @@ const appMocks = vi.hoisted(() => ({
   SubmitTestContract: vi.fn(), ValidateTestCommit: vi.fn(), EvidenceCommitCandidates: vi.fn(),
   EscalationList: vi.fn(async () => [] as any[]), EscalationCreate: vi.fn(),
   EscalationAck: vi.fn(), EscalationResolve: vi.fn(),
+  StartTaskRunSession: vi.fn(), ResumeTaskRunSession: vi.fn(),
+  ListTaskRuns: vi.fn(async () => [] as any[]), GetTaskRun: vi.fn(), DetectTaskRunStale: vi.fn(async () => [] as any[]),
+  RunImplementationEvidence: vi.fn(), ListImplementationEvidence: vi.fn(async () => [] as any[]),
+  EnsureTaskRunPullRequest: vi.fn(), GetGate3Preview: vi.fn(), SubmitGate3: vi.fn(),
 }))
 vi.mock('../wailsjs/go/main/App', () => appMocks)
 

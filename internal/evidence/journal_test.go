@@ -149,3 +149,120 @@ func TestOpenJournalRejectsUnknownRecordType(t *testing.T) {
 		t.Fatal("OpenJournal must reject an unknown record _type, got nil error")
 	}
 }
+
+func testImplEvidence(id, taskRunID string) ImplementationEvidence {
+	return ImplementationEvidence{
+		SchemaVersion: 1,
+		EvidenceID:    id,
+		TaskRunID:     taskRunID,
+		Kind:          "test_run",
+		PlanCommit:    stringsRepeatHex("a", 40),
+		BaseCommit:    stringsRepeatHex("b", 40),
+		HeadCommit:    stringsRepeatHex("c", 40),
+		Command:       plan.Command{Executable: "sh", Argv: []string{"-c", "echo ok"}},
+		CWD:           "worktree:" + id,
+		ExitCode:      0,
+		StdoutDigest:  "sha256:" + stringsRepeatHex("1", 64),
+		StderrDigest:  "sha256:" + stringsRepeatHex("2", 64),
+		StartedAt:     "2026-08-28T00:00:00Z",
+		FinishedAt:    "2026-08-28T00:00:01Z",
+		Result:        "green",
+	}
+}
+
+func stringsRepeatHex(ch string, n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = ch[0]
+	}
+	return string(b)
+}
+
+func TestImplementationEvidenceJournalLifecycleAndStrictDecode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.jsonl")
+	j, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ev1 := testImplEvidence("01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FA1")
+	ev2 := testImplEvidence("01ARZ3NDEKTSV4RRFFQ69G5FAA", "01ARZ3NDEKTSV4RRFFQ69G5FA1")
+	evOther := testImplEvidence("01ARZ3NDEKTSV4RRFFQ69G5FAB", "01ARZ3NDEKTSV4RRFFQ69G5FA2")
+
+	if err := j.AppendImplementationEvidence(ev1); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AppendImplementationEvidence(ev2); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AppendImplementationEvidence(evOther); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate evidence_id rejected (both same type and cross-type).
+	if err := j.AppendImplementationEvidence(ev1); !errors.Is(err, ErrDuplicateEvidenceID) {
+		t.Fatalf("expected ErrDuplicateEvidenceID, got %v", err)
+	}
+	if err := j.AppendEvidenceRun(testEvidenceRun(ev1.EvidenceID)); !errors.Is(err, ErrDuplicateEvidenceID) {
+		t.Fatalf("expected cross-type ErrDuplicateEvidenceID, got %v", err)
+	}
+	// Schema version != 1 rejected.
+	badSchema := ev1
+	badSchema.EvidenceID = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	badSchema.SchemaVersion = 2
+	if err := j.AppendImplementationEvidence(badSchema); err == nil {
+		t.Fatal("expected error for schema_version != 1")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen and verify replay + sorted TaskRun query + set rebuild.
+	j2, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j2.Close() })
+
+	got, err := j2.GetImplementationEvidence(ev1.EvidenceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, ev1) {
+		t.Fatalf("replayed mismatch:\nwant %+v\ngot  %+v", ev1, got)
+	}
+	if _, err := j2.Get(ev1.EvidenceID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get(EvidenceRun) must not return implementation_evidence, got %v", err)
+	}
+	list := j2.ListImplementationEvidenceByTaskRun("01ARZ3NDEKTSV4RRFFQ69G5FA1")
+	if len(list) != 2 || list[0].EvidenceID != ev2.EvidenceID || list[1].EvidenceID != ev1.EvidenceID {
+		t.Fatalf("expected 2 sorted records for taskrun, got %+v", list)
+	}
+	refs, err := j2.RebuildImplementationEvidenceSet("01ARZ3NDEKTSV4RRFFQ69G5FA1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].EvidenceID != ev2.EvidenceID || refs[1].EvidenceID != ev1.EvidenceID {
+		t.Fatalf("unexpected rebuilt refs: %+v", refs)
+	}
+	d2, _ := ImplementationEvidenceDigest(ev2)
+	if refs[0].RecordDigest != d2 {
+		t.Fatalf("digest mismatch: got %q, want %q", refs[0].RecordDigest, d2)
+	}
+}
+
+func TestOpenJournalRejectsUnknownFieldInImplementationEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.jsonl")
+	j, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"_type":"implementation_evidence","schema_version":1,"evidence_id":"E1","task_run_id":"TR1","kind":"test_run","unknown_extra":true}`
+	if err := j.j.Append([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+
+	if _, err := OpenJournal(path); err == nil {
+		t.Fatal("OpenJournal must fail loud on unknown field in implementation_evidence")
+	}
+}

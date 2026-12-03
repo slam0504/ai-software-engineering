@@ -31,6 +31,7 @@ import EscalationInbox from './components/EscalationInbox.vue'
 import SpecWorkspace from './components/SpecWorkspace.vue'
 import PlanWorkspace from './components/PlanWorkspace.vue'
 import TcaWorkspace from './components/TcaWorkspace.vue'
+import TaskRunWorkspace from './components/TaskRunWorkspace.vue'
 import EvidenceDetail from './components/EvidenceDetail.vue'
 import DiagramPane from './components/DiagramPane.vue'
 import DagPane from './components/DagPane.vue'
@@ -47,6 +48,11 @@ const wailsBindings = makeBindings() // Task 22：TCA workspace 六個綁定＋T
 const selectedEvidenceId = ref('')
 const gateDegraded = ref(false) // GateList().journal_degraded（任一筆為 true）→ 停用核可／駁回（spec §3.2）
 const gateError = ref('')
+const taskRunRefreshSeq = ref(0)
+
+async function refreshSessions() {
+  try { s.hydrateSessions(await ListSessions()) } catch { /* dev 無綁定時忽略 */ }
+}
 
 // GateList 為權威重算（每次都 ReconcileGate1 後 project），refresh 後直接覆蓋 store
 // projection——比等下一筆 workspace 事件更即時，也修正 decide 失敗後的畫面落後。
@@ -56,7 +62,10 @@ async function refreshGate() {
     gateDegraded.value = list.some(e => e.journal_degraded === true)
     const next: Record<string, GateEntry> = {}
     for (const e of list) {
-      next[e.approval_id] = { approval_id: e.approval_id, state: e.state, gate: e.gate, subject: e.subject, bindings: e.bindings, base_commit: e.base_commit }
+      next[e.approval_id] = {
+        approval_id: e.approval_id, state: e.state, gate: e.gate, subject: e.subject,
+        bindings: e.bindings, base_commit: e.base_commit, terminal_cause: e.terminal_cause,
+      }
     }
     gate.entries = next
   } catch { /* dev 無綁定時忽略 */ }
@@ -71,6 +80,8 @@ async function decideGate(id: string, decision: string, reason: string, riskSele
   }
   await refreshGate()
   await refreshEscalation() // A2-1：GateDecide 內 reconcile 可能補建／解除 blocker；失敗也可能已建立
+  await refreshSessions()
+  taskRunRefreshSeq.value++
 }
 // Task 25：escalation 收件匣——沒有專屬事件 lane（brief 明講不加），沿用
 // refreshGate 的重載慣例，operations after ack/resolve/create 由 EscalationInbox
@@ -78,14 +89,28 @@ async function decideGate(id: string, decision: string, reason: string, riskSele
 async function refreshEscalation() {
   await escalation.load(wailsBindings.EscalationList)
 }
+async function onTaskRunGateChanged() {
+  await refreshGate()
+  await refreshEscalation()
+}
 // A2-1：可能建立／解除 blocker 的操作一律由 App 包裝——完成（成功或失敗）後先
 // 重載收件匣再回傳，原值與錯誤原樣透傳；呼叫端元件被 v-if 卸載也不影響重載
 // （withEscalationReload 的 reload 綁在這裡，不靠元件自己通知）。
-const submitSpecAndReload = withEscalationReload(SubmitForApproval, refreshEscalation)
-const submitPlanAndReload = withEscalationReload(SubmitPlanForApproval, refreshEscalation)
+const refreshGateAndEscalation = async () => {
+  await refreshGate()
+  await refreshEscalation()
+}
+const submitSpecAndReload = withEscalationReload(SubmitForApproval, refreshGateAndEscalation)
+const submitPlanAndReload = withEscalationReload(SubmitPlanForApproval, refreshGateAndEscalation)
 const planAssistAndReload = withEscalationReload(PlanAssist, refreshEscalation)
 const runEvidenceAndReload = withEscalationReload(wailsBindings.RunEvidence, refreshEscalation)
-const submitTestContractAndReload = withEscalationReload(wailsBindings.SubmitTestContract, refreshEscalation)
+const submitTestContractAndReload = withEscalationReload(wailsBindings.SubmitTestContract, refreshGateAndEscalation)
+const submitGate3AndReload = withEscalationReload(wailsBindings.SubmitGate3, async () => {
+  await refreshGate()
+  await refreshEscalation()
+  await refreshSessions()
+  taskRunRefreshSeq.value++
+})
 const sidePanel = ref<'gate' | 'escalation'>('gate') // 右側欄 Gate／Escalation 並列 tab（§6）
 // escalatePrefill：review fix（spec §3.8 回填）——PlanWorkspace／GateConsole／
 // EvidenceDetail 的「建立升級項目」按鈕 emit 的 payload，轉發給
@@ -100,7 +125,7 @@ function onEscalate(payload: { sourceRef: string; blockScope: string }) {
 // 這裡只是把 store 的兩個欄位接進去——邏輯本身直接單元測試，不靠 App.vue
 // mount。
 const escalationBadgeState = computed(() => escalationBadge(escalation.unavailable, escalation.unresolvedCount))
-const tab = ref<'chat' | 'preview' | 'spec' | 'plan' | 'diagram' | 'dag' | 'tca'>('chat')
+const tab = ref<'chat' | 'preview' | 'spec' | 'plan' | 'diagram' | 'dag' | 'tca' | 'taskrun'>('chat')
 // A1a-1：SpecWorkspace／PlanWorkspace 在 busyReason 變化時 emit('busy', ...)——
 // 寫入（save）／bump 進行中時不切換分頁，避免 v-if 把工作區元件連同進行中的寫入
 // 一起卸載。只加這個攔截點，不重構分頁 v-if 結構。
@@ -378,7 +403,7 @@ onMounted(async () => {
   wailsDisposers.push(EventsOn('plan:changed', () => { void refreshEscalation() }))
   // session 清單以 registry 為權威（ListSessions）；transcript 的視窗化載入是
   // Task 29 的 lazy load，這裡只 hydrate metadata。
-  try { s.hydrateSessions(await ListSessions()) } catch { /* dev 無綁定時忽略 */ }
+  await refreshSessions()
   // §3.8「啟動只重建兩個釘選 pane」的**輸入**：registry 的 pane pins／focused
   // pane（§3.2.1 白名單）。必須排在 hydrateSessions 之後——restoreLayout 只釘
   // 已經有 metadata 的 WSID（見該 action 的說明）。失敗只記錄不擋啟動：拿不到
@@ -422,6 +447,7 @@ onMounted(async () => {
           <button :class="{ active: tab === 'diagram' }" @click="switchTab('diagram')">{{ t('app.tab.diagram') }}</button>
           <button :class="{ active: tab === 'dag' }" @click="switchTab('dag')">{{ t('app.tab.dag') }}</button>
           <button :class="{ active: tab === 'tca' }" @click="switchTab('tca')">{{ t('app.tab.tca') }}</button>
+          <button :class="{ active: tab === 'taskrun' }" data-test="tab-taskrun" @click="switchTab('taskrun')">{{ t('app.tab.taskrun') }}</button>
         </nav>
         <DualPane v-show="tab === 'chat'" />
         <PreviewPane v-show="tab === 'preview'" :path="selectedFile" />
@@ -433,6 +459,22 @@ onMounted(async () => {
           :register-mutation="wailsBindings.RegisterMutation" :run-evidence="runEvidenceAndReload"
           :get-evidence="wailsBindings.EvidenceGet" :submit-test-contract="submitTestContractAndReload"
           :focus-task-id="tcaFocusTaskId"
+        />
+        <TaskRunWorkspace
+          v-if="tab === 'taskrun'"
+          :entries="gate.list"
+          :start-task-run="wailsBindings.StartTaskRunSession"
+          :resume-task-run="wailsBindings.ResumeTaskRunSession"
+          :list-task-runs="wailsBindings.ListTaskRuns"
+          :detect-stale="wailsBindings.DetectTaskRunStale"
+          :run-impl-evidence="wailsBindings.RunImplementationEvidence"
+          :list-impl-evidence="wailsBindings.ListImplementationEvidence"
+          :ensure-pull-request="wailsBindings.EnsureTaskRunPullRequest"
+          :get-gate3-preview="wailsBindings.GetGate3Preview"
+          :submit-gate3="submitGate3AndReload"
+          :refresh-seq="taskRunRefreshSeq"
+          @session-changed="refreshSessions"
+          @gate-changed="onTaskRunGateChanged"
         />
         <div v-show="tab === 'diagram'" class="diagram-tab">
           <div class="diagram-files">

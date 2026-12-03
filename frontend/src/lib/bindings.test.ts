@@ -26,6 +26,16 @@ const h = vi.hoisted(() => ({
   WorkspaceConfirmationStatus: vi.fn(async () => ({ required: false, confirmed: false, workspace: '/w', source: 'env', reasons: [] })),
   ConfirmWorkspace: vi.fn(async (..._a: string[]) => {}),
   ReadyAck: vi.fn(async () => {}),
+  StartTaskRunSession: vi.fn(async () => ({ task_run_id: 'TR-1', snapshot_digest: 'sha256:s', wsid: 'w1', plan_id: 'P1', task_id: 'T1' })),
+  ResumeTaskRunSession: vi.fn(async () => ({ task_run_id: 'TR-1', snapshot_digest: 'sha256:s', wsid: 'w1', plan_id: 'P1', task_id: 'T1' })),
+  ListTaskRuns: vi.fn(async () => []),
+  GetTaskRun: vi.fn(async () => ({ task_run_id: 'TR-1', state: 'bound' })),
+  DetectTaskRunStale: vi.fn(async () => []),
+  RunImplementationEvidence: vi.fn(async () => ({ evidence_id: 'EV-1', result: 'passed' })),
+  ListImplementationEvidence: vi.fn(async () => []),
+  EnsureTaskRunPullRequest: vi.fn(async () => ({ owner: 'o', repo: 'r', pr_number: 1, head_oid: 'h', base_oid: 'b', state: 'open' })),
+  GetGate3Preview: vi.fn(async () => ({ task_run_id: 'TR-1', pr_number: 1, ready: true })),
+  SubmitGate3: vi.fn(async () => 'G3-1'),
 }))
 vi.mock('../../wailsjs/go/main/App', () => h)
 
@@ -208,5 +218,42 @@ describe('production bindings adapter', () => {
 
     h.ReadyAck.mockRejectedValueOnce(new Error('audit unavailable'))
     await expect(b.ReadyAck()).rejects.toThrow('audit unavailable')
+  })
+
+  // C1c：TaskRun／Implementation Evidence／Gate 3 綁定逐參數轉發與順序鎖定
+  it('forwards TaskRun and Gate 3 bindings positionally', async () => {
+    const b = makeBindings()
+    const spec = { plan_id: 'P1', task_id: 'T1', prompt: 'implement it' }
+    await b.StartTaskRunSession(spec)
+    expect(h.StartTaskRunSession).toHaveBeenCalledWith(spec)
+
+    await b.ResumeTaskRunSession('wsid-1', 'continue', 'case-1')
+    expect(h.ResumeTaskRunSession).toHaveBeenCalledWith('wsid-1', 'continue', 'case-1')
+
+    await b.ListTaskRuns()
+    expect(h.ListTaskRuns).toHaveBeenCalledWith()
+
+    await b.GetTaskRun('TR-1')
+    expect(h.GetTaskRun).toHaveBeenCalledWith('TR-1')
+
+    await b.DetectTaskRunStale()
+    expect(h.DetectTaskRunStale).toHaveBeenCalledWith()
+
+    await b.RunImplementationEvidence('TR-1', 'refs/heads/feat')
+    expect(h.RunImplementationEvidence).toHaveBeenCalledWith('TR-1', 'refs/heads/feat')
+
+    await b.ListImplementationEvidence('TR-1')
+    expect(h.ListImplementationEvidence).toHaveBeenCalledWith('TR-1')
+
+    const prInput = { task_run_id: 'TR-1', owner: 'octo', repo: 'demo', head_branch: 'feat', base_branch: 'main', title: 'PR' }
+    await b.EnsureTaskRunPullRequest(prInput)
+    expect(h.EnsureTaskRunPullRequest).toHaveBeenCalledWith(prInput)
+
+    await b.GetGate3Preview('TR-1', 42, 'octo', 'demo')
+    expect(h.GetGate3Preview).toHaveBeenCalledWith('TR-1', 42, 'octo', 'demo')
+
+    const g3Input = { task_run_id: 'TR-1', pr_number: 42, owner: 'octo', repo: 'demo' }
+    await b.SubmitGate3(g3Input)
+    expect(h.SubmitGate3).toHaveBeenCalledWith(g3Input)
   })
 })

@@ -153,6 +153,10 @@ async function confirmRemove(wsid: string) {
         <span :class="['state', m.state]">{{ resolveState(sessionStateKeys, m.state, t) }}</span>
       </div>
       <div class="badges">
+        <span
+          v-if="m.taskRunId" class="taskrun-badge" :data-test="'taskrun-badge-' + m.wsid"
+          :title="m.snapshotDigest"
+        >{{ t('sessionList.taskRun.badge', { id: m.taskRunId }) }}</span>
         <span v-if="m.busy" class="busy-dot" :data-test="'busy-' + m.wsid" :title="t('sessionList.busyTooltip')" />
         <span v-if="s.unreadOf(m.wsid) > 0" class="unread" :data-test="'unread-' + m.wsid">{{ s.unreadOf(m.wsid) }}</span>
         <span
@@ -172,7 +176,7 @@ async function confirmRemove(wsid: string) {
         <button type="button" :data-test="'remove-' + m.wsid" @click="askRemove(m.wsid)">{{ t('sessionList.action.remove') }}</button>
       </div>
       <div v-if="confirmTarget === m.wsid" class="confirm" data-test="remove-confirm">
-        <p>{{ t('sessionList.remove.confirmText') }}</p>
+        <p>{{ m.taskRunId ? t('sessionList.remove.confirmTaskRunText', { taskRunId: m.taskRunId }) : t('sessionList.remove.confirmText') }}</p>
         <button type="button" data-test="remove-confirm-submit" @click="confirmRemove(m.wsid)">
           {{ t('sessionList.remove.confirmSubmit') }}
         </button>
@@ -198,7 +202,8 @@ async function confirmRemove(wsid: string) {
 .state { margin-left: auto; font-size: var(--fs-s); color: var(--text-faint); }
 .state.awaiting_approval { color: var(--warn); }
 .state.failed { color: var(--err); }
-.badges { display: flex; align-items: center; gap: 6px; }
+.badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.taskrun-badge { background: var(--accent); color: #10201e; border-radius: var(--radius-s); padding: 0 5px; font-size: var(--fs-s); font-weight: 600; }
 .busy-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
 .unread { background: var(--accent); color: #10201e; border-radius: 10px; padding: 0 6px; font-size: var(--fs-s); }
 .await { color: var(--warn); }

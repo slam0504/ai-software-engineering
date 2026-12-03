@@ -44,4 +44,21 @@ describe('gate store', () => {
     expect(s.timeline.length).toBe(timelineLenBefore)
     expect(s.sessionId).toBe('')
   })
+
+  it('preserves and updates terminal_cause on approval_decision, binding_stale, and gate_expired', () => {
+    const g = useGate()
+    g.applyGateEvent(env({ kind: 'gate_request', payload: { approval_id: 'g3-1', gate: 'gate3_promotion' } }))
+    g.applyGateEvent(env({ kind: 'gate_expired', payload: { approval_id: 'g3-1', terminal_cause: 'checks pending' } }))
+    expect(g.entries['g3-1']).toMatchObject({
+      approval_id: 'g3-1',
+      state: 'expired',
+      terminal_cause: 'checks pending',
+    })
+
+    g.applyGateEvent(env({ kind: 'approval_decision', payload: { approval_id: 'g3-1', decision: 'rejected' } }))
+    expect(g.entries['g3-1'].terminal_cause).toBe('checks pending')
+
+    g.applyGateEvent(env({ kind: 'binding_stale', payload: { approval_id: 'g3-1', cause: 'taskrun stale' } }))
+    expect(g.entries['g3-1']).toMatchObject({ state: 'stale', terminal_cause: 'taskrun stale' })
+  })
 })

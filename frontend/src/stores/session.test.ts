@@ -458,4 +458,27 @@ describe('session store：registry hydrate（registry × working slot）', () =>
     expect(s.countOf('claude')).toBe(1)
     expect(s.countOf('codex')).toBe(1)
   })
+
+  it('hydrateSessions 與 registerSession 帶入 taskRunId 與 snapshotDigest（預設空字串）', () => {
+    const s = useSession()
+    s.hydrateSessions([
+      {
+        wsid: 'w1', provider: 'claude', task_label: 'P1/T1', resume_session_id: 's1',
+        created_at: '', available: true, state: 'idle',
+        task_run_id: 'TR-1', snapshot_digest: 'sha256:snap1',
+      },
+      {
+        wsid: 'w2', provider: 'codex', task_label: 'casual', resume_session_id: '',
+        created_at: '', available: true, state: 'idle',
+      },
+    ])
+    expect(s.sessions['w1']).toMatchObject({ taskRunId: 'TR-1', snapshotDigest: 'sha256:snap1' })
+    expect(s.sessions['w2']).toMatchObject({ taskRunId: '', snapshotDigest: '' })
+
+    s.registerSession({
+      wsid: 'w3', provider: 'claude', taskLabel: 'P1/T2',
+      taskRunId: 'TR-2', snapshotDigest: 'sha256:snap2',
+    })
+    expect(s.sessions['w3']).toMatchObject({ taskRunId: 'TR-2', snapshotDigest: 'sha256:snap2' })
+  })
 })

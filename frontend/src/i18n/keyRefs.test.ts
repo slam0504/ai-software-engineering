@@ -19,7 +19,7 @@ function walk(dir: string, acc: string[] = []): string[] {
   }
   return acc
 }
-import { sessionStateKeys, gateStateKeys, codexToolStatusKeys, evidenceResultKeys, riskTierKeys, workspaceReasonKeys, workspaceBlockKeys } from './stateKeys'
+import { sessionStateKeys, gateStateKeys, taskRunStateKeys, codexToolStatusKeys, evidenceResultKeys, riskTierKeys, workspaceReasonKeys, workspaceBlockKeys } from './stateKeys'
 describe('t() key references exist', () => {
   it('every literal t(\'...\') key is a locale leaf', () => {
     const keys = leafSet(zhTW)
@@ -35,8 +35,8 @@ describe('t() key references exist', () => {
   it('every state-map value is a locale leaf (maps referenced dynamically, not by literal t())', () => {
     const keys = leafSet(zhTW)
     const mapVals = [
-      ...Object.values(sessionStateKeys), ...Object.values(gateStateKeys), ...Object.values(codexToolStatusKeys),
-      ...Object.values(evidenceResultKeys), ...Object.values(riskTierKeys),
+      ...Object.values(sessionStateKeys), ...Object.values(gateStateKeys), ...Object.values(taskRunStateKeys),
+      ...Object.values(codexToolStatusKeys), ...Object.values(evidenceResultKeys), ...Object.values(riskTierKeys),
       ...Object.values(workspaceReasonKeys), ...Object.values(workspaceBlockKeys),
     ]
     expect(mapVals.filter(v => !keys.has(v))).toEqual([])
