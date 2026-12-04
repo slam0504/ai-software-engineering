@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/slam0504/sdlc-workbench/schemas/exploratory-observation.schema.json",
+  "title": "D6a Exploratory Testing Observation",
+  "description": "Evidence and triage contract schema for AI-assisted exploratory browser testing (App. A.5 / D6a).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "observation_id",
+    "run_id",
+    "status",
+    "source",
+    "target",
+    "boundaries",
+    "scope_claim",
+    "repro_steps",
+    "artifacts",
+    "triage",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "observation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": ["candidate_found", "no_candidate_found", "inconclusive"]
+    },
+    "inconclusive_reason": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "ref", "commit_sha", "build_id", "mode"],
+      "properties": {
+        "repo": { "type": "string", "minLength": 1 },
+        "ref": { "type": "string", "minLength": 1 },
+        "commit_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "build_id": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "const": "browser_fake_replay" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feature_file", "related_scenario_ids", "risk_area", "goal"],
+      "properties": {
+        "feature_file": { "type": "string", "minLength": 1 },
+        "related_scenario_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "risk_area": { "type": "string", "minLength": 1 },
+        "goal": { "type": "string", "minLength": 1 }
+      }
+    },
+    "boundaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider_mode",
+        "disposable_workspace",
+        "real_accounts_used",
+        "external_network_blocked",
+        "time_budget_seconds"
+      ],
+      "properties": {
+        "provider_mode": { "type": "string", "enum": ["fake", "replay"] },
+        "disposable_workspace": { "type": "boolean", "const": true },
+        "real_accounts_used": { "type": "boolean", "const": false },
+        "external_network_blocked": { "type": "boolean", "const": true },
+        "time_budget_seconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "scope_claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claims_bug_free", "cannot_extrapolate_to_native"],
+      "properties": {
+        "claims_bug_free": { "type": "boolean", "const": false },
+        "cannot_extrapolate_to_native": { "type": "boolean", "const": true }
+      }
+    },
+    "repro_steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step_index", "action", "observed"],
+        "properties": {
+          "step_index": { "type": "integer", "minimum": 1 },
+          "action": { "type": "string", "minLength": 1 },
+          "observed": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["screenshots", "console_logs", "network_logs"],
+      "properties": {
+        "screenshots": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/artifactRef" }
+        },
+        "console_logs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/artifactRef" }
+        },
+        "network_logs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/artifactRef" }
+        }
+      }
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "classification",
+        "authorization_status",
+        "expected_red_test_authorized",
+        "notes"
+      ],
+      "properties": {
+        "classification": {
+          "type": "string",
+          "enum": [
+            "observation_only",
+            "existing_rule_regression",
+            "candidate_rule_or_scope_change",
+            "infrastructure_inconclusive",
+            "no_issue_observed"
+          ]
+        },
+        "authorization_status": {
+          "type": "string",
+          "enum": [
+            "not_applicable",
+            "pending_scope_authorization",
+            "authorized_bugfix_scope",
+            "pending_owner_approval",
+            "approved_by_owner"
+          ]
+        },
+        "expected_red_test_authorized": { "type": "boolean" },
+        "candidate_rule_summary": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}
