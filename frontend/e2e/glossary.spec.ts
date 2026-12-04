@@ -24,6 +24,7 @@ test.afterEach(async ({}, testInfo) => {
   }
 });
 
+// @bdd-scenario: SPE-03
 test('spec tab → glossary.md → edit → save → disk content matches exactly', async ({ page }) => {
   const env = readRunEnv();
   // browser 層網路判定必須在任何 page.goto 之前對整個 context 安裝。

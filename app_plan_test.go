@@ -160,6 +160,7 @@ func TestParseScenarioTagsExtractsTagAboveScenario(t *testing.T) {
 
 // ---- PlanWrite／PlanRead（鏡射 SpecWrite／SpecRead 基本行為）----
 
+// @bdd-scenario: SPE-02
 func TestPlanWriteAndReadRoundTrip(t *testing.T) {
 	a, _ := newTestApp(t)
 	d, err := a.PlanWrite("plan/P1.yaml", "plan_id: P1\n", "")
@@ -175,6 +176,7 @@ func TestPlanWriteAndReadRoundTrip(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: SPE-11
 func TestPlanWriteConflictOnStaleExpectedDigest(t *testing.T) {
 	a, _ := newTestApp(t)
 	if _, err := a.PlanWrite("plan/P1.yaml", "v1", ""); err != nil {
@@ -194,6 +196,7 @@ func TestPlanWriteRejectsOutOfScope(t *testing.T) {
 
 // ---- Preview/ConfirmPlanCommit：AnalysisBase binding／staleness ----
 
+// @bdd-scenario: PG-01
 func TestPreviewAndConfirmPlanCommitBindsAnalysisBase(t *testing.T) {
 	a := newTestAppGit(t)
 	writeFile(t, filepath.Join(a.workspaceDir, "README.md"), "x")
@@ -308,6 +311,7 @@ func TestSubmitPlanForApprovalRejectsMissingPermissionsRef(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: PG-01
 func TestSubmitPlanForApprovalSucceeds(t *testing.T) {
 	a := newTestAppGit(t)
 	setupApprovedGate1AndPlan(t, a, "P1", "", nil)

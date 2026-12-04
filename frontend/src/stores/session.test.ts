@@ -47,6 +47,7 @@ describe('session store：per-WSID lane 路由（§3.7-8）', () => {
     expect(s.sessions['w1'].busy).toBe(false)
   })
 
+  // @bdd-scenario: DS-E4
   it('非釘選 session 只更新 metadata 與 unread，不保留 transcript', () => {
     const s = useSession()
     s.registerSession({ wsid: 'w3', provider: 'codex', taskLabel: 'c' })
@@ -78,6 +79,7 @@ describe('session store：per-WSID lane 路由（§3.7-8）', () => {
     expect(s.scrollAnchors['w1']).toBe('e1')
   })
 
+  // @bdd-scenario: DS-E4
   it('釘選時 unread 歸零', () => {
     const s = useSession()
     s.registerSession({ wsid: 'w3', provider: 'codex', taskLabel: 'c' })

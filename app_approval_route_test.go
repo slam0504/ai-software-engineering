@@ -36,6 +36,7 @@ func approvalEventFor(t *testing.T, ui *uiCapture, id string) contract.Envelope 
 // promotionOrder 必須照登記順序（FIFO）回報，不是任意 map 迭代序或依 id 字串
 // 排序；每筆 approval 對外的稽核事件也要能精確歸戶到那一筆（CorrelationID），
 // 而不只是歸戶到 WSID。
+// @bdd-scenario: DS-E5
 func TestApprovalCarriesWSIDAndFIFOPromotion(t *testing.T) {
 	a, ui := newTestApp(t)
 	writeMultiTurnClaude(t, a)

@@ -15,6 +15,7 @@ import (
 
 // ---- B4 §5.5：audit 事件；§6.1：確認與啟動的並行行為 ----
 
+// @bdd-scenario: WC-02
 func TestWorkspaceConfirmedAudit_OncePerTransitionWithFields(t *testing.T) {
 	a, _ := newTestApp(t)
 	enableAudit(t, a)
@@ -55,6 +56,7 @@ func TestWorkspaceConfirmedAudit_OncePerTransitionWithFields(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-01
 func TestWorkspaceBlockedAudit_FieldsAndNoPrompt(t *testing.T) {
 	a := newTestAppAssist(t, runnerMustNotBeCalled(t))
 	a.wsReg = &stubRegistry{}

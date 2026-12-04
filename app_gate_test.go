@@ -69,6 +69,7 @@ func digestOf(t *testing.T, a *App, path string) string {
 	return sf.Digest
 }
 
+// @bdd-scenario: PG-05
 func TestGateLiveLoopSubmitApproveThenStale(t *testing.T) {
 	a := newTestAppGit(t) // temp git repo workspace + wired gate.Service
 	a.SpecWrite("spec/glossary.md", "term v1", "")

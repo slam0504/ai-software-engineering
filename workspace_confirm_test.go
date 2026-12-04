@@ -61,6 +61,7 @@ func TestWorkspaceConfirmation_UnresolvedFailsClosed(t *testing.T) {
 
 // R3 處理順序：先核對路徑，再依狀態決定結果。三種狀態都要有「路徑不符會被拒」的測試，
 // 而且被拒之後狀態不變（Review Focus 2：字串必須完全相同，不接受任何別名）。
+// @bdd-scenario: WC-10
 func TestConfirmWorkspace_PathMismatchRejectedInEveryState(t *testing.T) {
 	// wantRequired／wantConfirmed：子測試名稱宣稱的前置狀態。setup 之後、跑壞輸入之前逐一斷言，
 	// 否則 setup 悄悄失敗（例如 Confirmed 其實還是 Pending）時，整個測試仍會綠但沒有在測它宣稱的狀態。
@@ -110,6 +111,7 @@ func TestConfirmWorkspace_PathMismatchRejectedInEveryState(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-02
 func TestConfirmWorkspace_PendingConfirmedAndIdempotent(t *testing.T) {
 	a, _ := newTestApp(t)
 	makePending(a)
@@ -165,6 +167,7 @@ func TestConfirmWorkspace_RawStringRoundTripWithUnicodePath(t *testing.T) {
 }
 
 // R4：確認只存在於這一次 App instance 的記憶體；新的 instance 依 R1 重新判定。
+// @bdd-scenario: WC-04
 func TestWorkspaceConfirmation_NewAppInstanceStartsPendingAgain(t *testing.T) {
 	first, _ := newTestApp(t)
 	makePending(first)

@@ -65,6 +65,7 @@ const redOKScript = "#!/bin/sh\necho 'FAIL: TestX'\nexit 1\n"
 
 // ---- §3.10：blocking escalation 否決核可 ----
 
+// @bdd-scenario: ESC-04
 func TestGateDecideBlockedByEscalation(t *testing.T) {
 	a, _ := newTestAppEvidence(t)
 	writeFile(t, filepath.Join(a.workspaceDir, "run_test.sh"), redOKScript)
@@ -140,6 +141,7 @@ func TestGateDecideBarrierWindowInjected(t *testing.T) {
 
 // ---- §3.8 (3)(4)：stale blocker 由修正版核可解除（時點凍結於 2b） ----
 
+// @bdd-scenario: ESC-05
 func TestStaleBlockerReleasedByReplacementApproval(t *testing.T) { // P1：stale blocker 不得永久擋住修正版
 	a, _ := newTestAppEvidence(t)
 	writeFile(t, filepath.Join(a.workspaceDir, "run_test.sh"), redOKScript)
@@ -225,6 +227,7 @@ func TestStaleEscalationSummaryGuidesReplacementResubmission(t *testing.T) {
 
 // ---- §3.8：hard 項不可手動 resolve；ack 不解除 block ----
 
+// @bdd-scenario: ESC-03
 func TestHardEscalationNotManuallyResolvable(t *testing.T) {
 	a := newTestAppGit(t)
 	a.SpecWrite("spec/glossary.md", "term v1", "")
@@ -260,6 +263,7 @@ func TestHardEscalationNotManuallyResolvable(t *testing.T) {
 
 // ---- §3.8 (5)(6)＋A8：evidence-error 由同 key 新 run 成功自動解除 ----
 
+// @bdd-scenario: ESC-02
 func TestEvidenceErrorAutoResolvedByRerun(t *testing.T) { // A8 閉環
 	a, _ := newTestAppEvidence(t)
 	// 編譯失敗 fixture：exit != 0 且輸出無 matcher（FAIL）→ result=error
@@ -327,6 +331,7 @@ func TestEvidenceErrorAutoResolvedByRerun(t *testing.T) { // A8 閉環
 
 // ---- §3.8 (5) 環境錯誤子類（review Medium）：command 無法啟動 ----
 
+// @bdd-scenario: ESC-01
 func TestEvidenceStartFailureOpensEscalationItem(t *testing.T) {
 	a, _ := newTestAppEvidence(t)
 	writeFile(t, filepath.Join(a.workspaceDir, "run_test.sh"), redOKScript)

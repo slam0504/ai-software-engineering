@@ -83,6 +83,7 @@ func (g *testGitRepo) gitMv(oldPath, newPath string) {
 	g.run("commit", "-m", "rename "+oldPath+" -> "+newPath)
 }
 
+// @bdd-scenario: PG-02
 func TestVerifyLineage(t *testing.T) {
 	g := newTestRepo(t)                // commit C0（code：main.go）
 	g.commitFile("plan/P1.yaml", "v1") // C1：只動 plan/**
@@ -98,6 +99,7 @@ func TestVerifyLineage(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: PG-02
 func TestVerifyLineageRenameSafety(t *testing.T) {
 	g := newTestRepo(t)                // C0：code 檔 src/a.go
 	g.gitMv("src/a.go", "plan/a.yaml") // code→plan rename：old path 在 allow 外

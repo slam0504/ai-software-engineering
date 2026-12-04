@@ -51,6 +51,7 @@ test.afterEach(async ({}, testInfo) => {
   }
 });
 
+// @bdd-scenario: DS-E9
 test('codex session recovery: 真 App 啟動 → round1（Start→approval→內容）→ 真的 end-session → 可觀察結束 → 同一 pane 再次送出 round2（resume→approval→不同內容）', async ({ page }) => {
   const env = readScenarioRunEnv();
   const expectedScenario = resolveScenario(env.scenario);

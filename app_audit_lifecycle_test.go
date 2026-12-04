@@ -303,6 +303,7 @@ func TestOpenWireSegmentsRejectsMismatchedLease(t *testing.T) {
 //
 // 目錄相符的有效 lease 必須讓兩層都開得起來。少了這一條，兩層檢查各自改成
 // 「一律拒絕」也會全綠。
+// @bdd-scenario: DS-E7
 func TestValidLeaseOpensBothWriterLayers(t *testing.T) {
 	a := auditLifecycleApp(t)
 	lease := acquireLease(t, a)

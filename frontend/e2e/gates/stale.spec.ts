@@ -102,6 +102,7 @@ function recomputeCurrent(root: string): Record<string, string> {
   };
 }
 
+// @bdd-scenario: PG-05, TCA-06
 test('STALE：S-N1（探針不造成 stale）必須先於 S-P1（真實 stale）', async ({ page }) => {
   // review #448 reviewer 裁定：Gate2 前置送核與 gate2.spec.ts G2-P1 同一
   // 診斷結論（native 端約 13.9 秒），連同 S-N1 matching probe 的 3→15 秒

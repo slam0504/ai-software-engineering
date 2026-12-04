@@ -50,6 +50,7 @@ describe('SessionList（Task 27，spec §4）', () => {
     expect(w.find('[data-test=create-claude]').attributes('disabled')).toBeUndefined()
   })
 
+  // @bdd-scenario: DS-E4
   it('卡片顯示 unread 與待核可標記', async () => {
     const s = useSession()
     s.registerSession({ wsid: 'w1', provider: 'claude', taskLabel: 'a' })

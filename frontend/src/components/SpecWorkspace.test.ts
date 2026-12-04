@@ -49,6 +49,7 @@ describe('SpecWorkspace draft accept', () => {
     host.remove()
   }, 30_000)
 
+  // @bdd-scenario: SPE-19
   it('T14c：accept writes draft via SpecWrite, not before（既有測試，預期本來就綠）', async () => {
     const write = vi.fn().mockResolvedValue('sha256:x')
     const w = mountWithI18n(SpecWorkspace, { props: {
@@ -296,6 +297,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     mocks.SpecRead.mockResolvedValue({ content: '', digest: 'sha256:stub' })
   })
 
+  // @bdd-scenario: SPE-01
   it('T1：編輯器文件改變→buffer 等於編輯器內容、dirty 為真', async () => {
     const write = vi.fn().mockResolvedValue('sha256:new')
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/a.feature', write } })
@@ -310,6 +312,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(write).toHaveBeenCalledWith('spec/a.feature', 'edited content', 'sha256:stub') // buffer 即送出內容
   })
 
+  // @bdd-scenario: SPE-03
   it('T4：存後重載——重載前 saved／digest／dirty 斷言，送出內容非草稿萃取結果', async () => {
     const store = makeFileStore({
       'spec/a.feature': { content: '', digest: 'sha256:stub' },
@@ -337,6 +340,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(getView(w).state.doc.toString()).toBe('```gherkin\nFeature: raw edit\n```') // 重載後文件等於先前儲存內容
   })
 
+  // @bdd-scenario: SPE-04
   it('T5-S：編輯回原內容→dirty 為假', async () => {
     const write = vi.fn().mockResolvedValue('sha256:new')
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/a.feature', write } })
@@ -351,6 +355,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(mustFind(w, '[data-test=save]').attributes('disabled')).toBeDefined() // 回到與 saved 相同→dirty 假
   })
 
+  // @bdd-scenario: SPE-05
   it('T6-S：儲存中續打——成功後 saved 為送出時內容，續打後仍 dirty', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -372,6 +377,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(mustFind(w, '[data-test=save]').attributes('disabled')).toBeUndefined()
   })
 
+  // @bdd-scenario: SPE-06
   it('T7-S：儲存中封鎖——再次儲存／接受草稿／切檔皆不執行，data-busy 反映', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -412,6 +418,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(write).toHaveBeenNthCalledWith(2, 'spec/a.feature', 'v1 continued after unblock', 'sha256:new')
   })
 
+  // @bdd-scenario: SPE-07
   it('T8-S：過期世代丟棄——切檔後先前的延遲回應到達時整筆丟棄', async () => {
     // 先讓第一次載入正常完成，CM6 才會初始化（onMounted 內 initEditor 排在
     // loadFile 之後，見 SpecWorkspace.vue）——用一個「已完成」的初始載入建立
@@ -437,6 +444,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(mustFind(w, '[data-test=save]').attributes('disabled')).toBeDefined() // 未被寫入→仍等於 saved(B)→dirty 假
   })
 
+  // @bdd-scenario: SPE-08
   it('T8b-S：A→B→A——先前 A 回應延遲，經過 B 後回到 A，該延遲回應仍須丟棄', async () => {
     // 同 T8-S：先用一次立即完成的初始載入讓 CM6 就緒，再開始 A→B→A 的世代競態。
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/seed.feature' } })
@@ -467,6 +475,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(view.state.doc.toString()).toBe('A content (second load)') // 不被第一次的過期回應覆蓋
   })
 
+  // @bdd-scenario: SPE-09
   it('T8c-S：載入中編輯器真正暫停——裝飾性標記＋CM6 實際 contenteditable＋load 期間 dispatch 不回寫 buffer', async () => {
     // 先讓第一次載入正常完成，CM6 才會初始化（同 T8-S：onMounted 內 initEditor
     // 排在 loadFile 之後），才能拿到可觀察的 view 來斷言載入中的 contenteditable。
@@ -515,6 +524,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
   // §2.11）——本條改造為「情境 A：預檢成功後才發生的後端衝突」，計次基準改為
   // 「mount 一次＋本次 save 的預檢一次」，行為斷言（三者不變、不自動重載、
   // dirty 依內容比較、data-conflict）維持不變。
+  // @bdd-scenario: SPE-11
   it('T9-S(情境A)：預檢成功後端衝突——[data-test=save-error][data-conflict=true]，三者不變，不自動重載，dirty 依內容比較', async () => {
     const write = vi.fn().mockRejectedValue(new Error('write conflict: expected_digest does not match current file'))
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/a.feature', write } })
@@ -547,6 +557,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(write).toHaveBeenNthCalledWith(2, 'spec/a.feature', 'after conflict edit', 'sha256:stub')
   })
 
+  // @bdd-scenario: SPE-12
   it('T10-S：非衝突錯誤——原文顯示且無 data-conflict，三者不變，dirty 依內容比較', async () => {
     const write = vi.fn().mockRejectedValue(new Error('boom: disk full'))
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/a.feature', write } })
@@ -566,6 +577,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(mustFind(w, '[data-test=save]').attributes('disabled')).toBeDefined()
   })
 
+  // @bdd-scenario: SPE-20
   it('T14d：acceptDraft 等待期間續打——回應後 buffer 是續打內容、saved 是草稿內容→dirty 為真', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -585,6 +597,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(mustFind(w, '[data-test=save]').attributes('disabled')).toBeUndefined()
   })
 
+  // @bdd-scenario: SPE-21
   it('T14e：acceptDraft 失敗——saved／digest 不變、buffer 保留接受後內容', async () => {
     const write = vi.fn().mockRejectedValue(new Error('boom'))
     const w = mountWithI18n(SpecWorkspace, { props: { path: 'spec/a.feature', draft: 'AI draft', write } })
@@ -600,6 +613,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
   // 情境 B（T9 相容，裁定 18）：與情境 A（見上方 T9-S）互補——這裡是寫入前預檢
   // 本身就發現外部變更（磁碟 digest 與按下時固定的快照不符），writer 根本不被
   // 呼叫；同時滿足「兩入口」要求的 saveFile 一案。
+  // @bdd-scenario: SPE-10
   it('T9-S(情境B)／兩入口-save：saveFile 寫入前預檢發現外部變更——中止，writer 呼叫次數 0，三者不變，顯示中止原因', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount 載入
@@ -652,6 +666,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
 
   // 條款 12：預檢等待期間使用者把 buffer 改回 savedContent（dirty→false），
   // 磁碟這次核對仍不符——仍須中止，不得因為「當下已經不 dirty」就轉為自動重載。
+  // @bdd-scenario: SPEC-EXT-02
   it('條款12：預檢等待期間改回原內容（dirty→false）——磁碟不符仍中止，writer 呼叫次數 0，不自動重載', async () => {
     let resolvePrecheck: (v: { content: string; digest: string }) => void = () => {}
     mocks.SpecRead
@@ -683,6 +698,7 @@ describe('SpecWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
   // C1（反例）：寫入已送出後、期間視窗取得焦點——前景所有權存在時背景檢查一律
   // 略過（不發出、不推進世代），寫入成功回應仍正確套用（savedContent／寫入基準
   // 確實更新，不被背景讀取淘汰）。
+  // @bdd-scenario: SPEC-EXT-01
   it('C1：寫入已送出→期間觸發 window focus→寫入成功回應仍被套用（savedContent／寫入基準確實更新）', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -987,6 +1003,7 @@ describe('SpecWorkspace 切檔守衛（A1a-2，expected-red）', () => {
     expect(view.state.doc.toString()).toBe('a edited') // 編輯器仍停在原檔未儲存內容
   })
 
+  // @bdd-scenario: SPE-13
   it('G2-S：G1 情境下點擊 discard→新檔正式載入，read 被呼叫且編輯器內容變成新檔內容', async () => {
     const store = makeFileStore({
       'spec/a.feature': { content: 'a original', digest: 'sha256:a0' },
@@ -1007,6 +1024,7 @@ describe('SpecWorkspace 切檔守衛（A1a-2，expected-red）', () => {
     expect(getView(w).state.doc.toString()).toBe('b original')
   })
 
+  // @bdd-scenario: SPE-14
   it('G3-S：G1 情境下點擊 keep→維持原檔，read 未被呼叫，編輯器仍是未儲存內容', async () => {
     const store = makeFileStore({
       'spec/a.feature': { content: 'a original', digest: 'sha256:a0' },
@@ -1452,6 +1470,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
 
   // ---- J1：三選一出現的時機 ----
 
+  // @bdd-scenario: SPEC-EXT-C01
   it('三選一：背景偵測到外部變更且有未儲存內容時出現', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:d0' }) // mount
@@ -1472,6 +1491,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
     w.unmount()
   })
 
+  // @bdd-scenario: SPEC-EXT-C02
   it('三選一：saveFile 寫入前中止後出現（兩入口之一）', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount
@@ -1521,6 +1541,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
 
   // ---- 保留本地 ----
 
+  // @bdd-scenario: SPEC-EXT-C03
   it('保留本地：基準不變、writer 未被呼叫、提示關閉；再按儲存仍被預檢中止', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount
@@ -1552,6 +1573,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
 
   // ---- 重新載入 ----
 
+  // @bdd-scenario: SPEC-EXT-C04
   it('重新載入：buffer／saved／基準＝磁碟；提示關閉', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount
@@ -1603,6 +1625,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
     expect(view.state.doc.toString()).toBe('EVEN NEWER on disk') // 不是提示當時的 'changed on disk'
   })
 
+  // @bdd-scenario: SPEC-EXT-C05
   it('重新載入捨棄範圍：點擊後、回應前又打字——新輸入保留、顯示 reloadKeptNewInput、三選一仍在', async () => {
     let resolveReload: (v: { content: string; digest: string }) => void = () => {}
     mocks.SpecRead
@@ -1732,6 +1755,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
 
   // ---- 比較 ----
 
+  // @bdd-scenario: SPEC-EXT-C06
   it('比較開啟：左欄＝開啟當下 buffer、右欄＝開啟時重讀的內容；兩欄有標題', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount
@@ -1817,6 +1841,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
     expect(mustFind(w, '[data-test=external-abort]').text()).toBe(zhTW.externalChange.writeAborted)
   })
 
+  // @bdd-scenario: SPEC-EXT-C07
   it('比較右欄失敗：顯示失敗、不顯示任何舊內容、本地內容保留', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: '', digest: 'sha256:stub' }) // mount
@@ -1950,6 +1975,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
 
   // ---- F1 樣式（class，不只文字） ----
 
+  // @bdd-scenario: SPEC-EXT-C08
   it('F1 樣式：detected 為 notice class', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:d0' })
@@ -1987,6 +2013,7 @@ describe('SpecWorkspace A1b-2：三選一與比較（Phase 2 接線）', () => {
     w.unmount()
   })
 
+  // @bdd-scenario: SPEC-EXT-C08
   it('F1 樣式：readFailed 為 err class', async () => {
     mocks.SpecRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:d0' })
