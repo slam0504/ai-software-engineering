@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// @bdd-scenario: SPE-03
 func TestSpecWriteNewFileAtomic(t *testing.T) {
 	a, _ := newTestApp(t) // workspaceDir = temp
 	d, err := a.SpecWrite("spec/features/x.feature", "Feature: X\n", "")
@@ -22,6 +23,7 @@ func TestSpecWriteNewFileAtomic(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: SPE-11
 func TestSpecWriteConflictOnStaleExpectedDigest(t *testing.T) {
 	a, _ := newTestApp(t)
 	a.SpecWrite("spec/glossary.md", "v1", "")

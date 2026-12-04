@@ -35,6 +35,7 @@ func countingRunner(calls *atomic.Int32) assist.Runner {
 	})
 }
 
+// @bdd-scenario: WC-01
 func TestSpecAssistGate_RejectedCancelsContextAndRegistersNothing(t *testing.T) {
 	var runs atomic.Int32
 	runner := countingRunner(&runs)

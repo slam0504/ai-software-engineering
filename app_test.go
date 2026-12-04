@@ -624,6 +624,7 @@ func startCodexForTest(t *testing.T, a *App, wire *fakeCodexWire, conn *codex.Co
 	waitTurnSettled(t, a, wsidFor(t, a, contract.ProviderCodex))
 }
 
+// @bdd-scenario: DS-E1, DS-E2
 func TestDualSessionsConcurrently(t *testing.T) {
 	a, ui := newTestApp(t)
 	writeMultiTurnClaude(t, a)
@@ -681,6 +682,7 @@ func TestDualSessionsConcurrently(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: DS-E6
 func TestEndOneProviderLeavesOtherActive(t *testing.T) {
 	a, _ := newTestApp(t)
 	writeMultiTurnClaude(t, a)
@@ -1038,6 +1040,7 @@ func TestNewSessionInFlightShutdownNoDoubleTeardown(t *testing.T) {
 
 // ---- M1.5-T6：重啟恢復（view window／staged candidate）與 NewSession ----
 
+// @bdd-scenario: DS-E9
 func TestRestoreViewWindowReplay(t *testing.T) {
 	a, _ := newTestApp(t)
 	m := a.manager
@@ -1096,6 +1099,7 @@ func TestRestoreViewWindowReplay(t *testing.T) {
 // M3b per-WSID writer 之後：view 視窗前移與續聊身分清空都寫進**該 WSID 自己的**
 // registry entry，不再是 provider-keyed 的 restore.json。同 provider 的手足因此
 // 不受影響（舊實作只能在「不明確」時整段跳過，見 NewSession 的說明）。
+// @bdd-scenario: DS-E6, DS-E10
 func TestNewSessionResetsViewWindow(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)
@@ -1328,6 +1332,7 @@ func TestRestoreExcludesAssistEventsFromProviderView(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: DS-E9
 func TestRestoredResumeReachesProvider(t *testing.T) {
 	a, _ := newTestApp(t)
 	// claude：fake CLI 把 argv 落檔——斷言 --resume 真正進 argv
@@ -1784,6 +1789,7 @@ func TestShutdownGateBlocksLateEnsure(t *testing.T) {
 
 // W3 live 抓到的 gap 迴歸：codex approval 的 reason（如 Esc 的 "esc"）必須進
 // approval_decision envelope（原 codex resolve callback 丟棄 reason）。
+// @bdd-scenario: DS-E5B
 func TestCodexApprovalReasonReachesEnvelope(t *testing.T) {
 	a, ui := newTestApp(t)
 	// Task 9：approval 一律經 threadId 歸屬到某個 WSID，因此先掛一個 codex host

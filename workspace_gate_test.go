@@ -133,6 +133,7 @@ func countMethod(w *fakeCodexWire, method string) int {
 	return n
 }
 
+// @bdd-scenario: WC-01
 func TestStartSessionGate_ClaudeRejectedWithoutSideEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name, resume string
@@ -202,6 +203,7 @@ func TestStartSessionGate_ClaudeRejectedWithoutSideEffects(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-01
 func TestStartSessionGate_CodexRejectedWithoutThreadOrTurn(t *testing.T) {
 	for _, tc := range []struct{ name, resume, policy string }{
 		{"首輪 untrusted", "", "untrusted"},
@@ -249,6 +251,7 @@ func TestStartSessionGate_CodexRejectedWithoutThreadOrTurn(t *testing.T) {
 }
 
 // 一個確認，所有 session 共用（R4）。
+// @bdd-scenario: WC-02
 func TestStartSessionGate_OneConfirmationCoversEverySession(t *testing.T) {
 	a, _ := newTestApp(t)
 	a.wsReg = &stubRegistry{}
@@ -374,6 +377,7 @@ func TestGate_PreservesExistingErrorPrecedence(t *testing.T) {
 // 其餘測試用 resolve() 直接把 App 放進指定狀態，只有這一條驗證「production 真的接了線」。
 // 反例（spec §6.3）：env 指向「家目錄的隔離替身目錄」——HOME 與 WORKBENCH_WORKSPACE 都設成
 // 同一個隔離目錄——必須要求確認，送出訊息必須被拒。不放 Playwright E2E 的理由見計畫 Task 8。
+// @bdd-scenario: WC-07
 func TestProductionStartupPath_EnvEqualsHomeRequiresConfirmation(t *testing.T) {
 	home := realDir(t, filepath.Join(t.TempDir(), "home"))
 	t.Setenv("HOME", home)
@@ -409,6 +413,7 @@ func TestProductionStartupPath_EnvEqualsHomeRequiresConfirmation(t *testing.T) {
 
 // 同一條路徑的對照組：env 指向家目錄「底下」的專案（HOME 與 workspace 不同）→ 不需確認，
 // 行為與 B4 之前相同（E2E／CI 的 env 注入形狀）。
+// @bdd-scenario: WC-05
 func TestProductionStartupPath_EnvProjectNeedsNoConfirmation(t *testing.T) {
 	root := realDir(t, t.TempDir())
 	home := realDir(t, filepath.Join(root, "home"))

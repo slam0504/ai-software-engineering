@@ -6,6 +6,7 @@ const leftAt = new Date(2026, 8, 14, 9, 5, 7)
 const rightAt = new Date(2026, 8, 14, 10, 1, 2)
 
 describe('ExternalChangeCompare', () => {
+  // @bdd-scenario: SPEC-EXT-C06
   it('renders left and right content verbatim, including multiline and surrounding whitespace', () => {
     const left = '  line one\nline two  \n\nline four'
     const right = 'disk line one\n  disk line two'
@@ -31,6 +32,7 @@ describe('ExternalChangeCompare', () => {
     expect(rightLabel).toContain('磁碟內容')
   })
 
+  // @bdd-scenario: SPEC-EXT-C07
   it('right read failure: shows failure message and does not render right content even when right prop is non-empty', () => {
     const w = mountWithI18n(ExternalChangeCompare, {
       props: {

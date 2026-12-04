@@ -48,6 +48,7 @@ func setupTCAEvidence(t *testing.T, a *App, planID string) (planCommit, redID, n
 	return planCommit, redID, negID, mutationID
 }
 
+// @bdd-scenario: TCA-01
 func TestSubmitTestContractApproveHappyPath(t *testing.T) {
 	a, _ := newTestAppEvidence(t)
 	planCommit, redID, negID, mutationID := setupTCAEvidence(t, a, "P1")
@@ -88,6 +89,7 @@ func TestSubmitTestContractWithoutActiveGate2Rejects(t *testing.T) {
 // current-binding validation (gate.Service, Task 5) must catch this via
 // TCAPolicy.ReconcileBindings — the pending TCA request's own gate2_approval
 // binding now points at a no-longer-active record.
+// @bdd-scenario: TCA-05
 func TestTCADecideRejectsWhenGate2SupersededBeforeDecide(t *testing.T) {
 	a, _ := newTestAppEvidence(t)
 	planCommit, redID, negID, mutationID := setupTCAEvidence(t, a, "P1")

@@ -19,6 +19,7 @@ function deferred<T>() {
 describe('workspace confirmation store：封鎖判定', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  // @bdd-scenario: WC-11
   it('尚未取得 status：封鎖（loading），不能只判 required && !confirmed', () => {
     const wsc = useWorkspaceConfirmation()
     expect(wsc.status).toBeNull()
@@ -26,6 +27,7 @@ describe('workspace confirmation store：封鎖判定', () => {
     expect(wsc.blocked).toBe(true)
   })
 
+  // @bdd-scenario: WC-11
   it('查詢失敗：封鎖（failed）並保留錯誤原文', async () => {
     const wsc = useWorkspaceConfirmation()
     await wsc.refresh(async () => { throw new Error('app 尚未完成啟動') })
@@ -115,6 +117,7 @@ describe('workspace confirmation store：封鎖判定', () => {
 describe('workspace confirmation store：晚到的舊回應', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  // @bdd-scenario: WC-11
   it('較舊的 request 較晚完成：不得覆蓋較新的狀態（成功回覆）', async () => {
     const wsc = useWorkspaceConfirmation()
     const first = deferred<unknown>()

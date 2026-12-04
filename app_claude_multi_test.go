@@ -84,6 +84,7 @@ func seedApproval(t *testing.T, a *App, w appcore.WSID) string {
 // §3.3 的根本問題迴歸：socket 與 MCP config 曾固定是 <stateDir>/approval.sock
 // 與 mcp.json，第二個 session 啟動會直接覆寫第一個的檔案。兩個 claude session
 // 必須各自擁有 socket／mcp／broker／子行程。
+// @bdd-scenario: DS-E7
 func TestTwoClaudeSessionsDoNotShareSocketOrMCP(t *testing.T) {
 	a, _ := newTestApp(t)
 	writeMultiTurnClaude(t, a)
@@ -182,6 +183,7 @@ func TestClaudeApprovalSocketFitsInLongStateDir(t *testing.T) {
 
 // approval 必須帶提出請求的 WSID——多 session 之後 provider 不足以定位它該回哪個
 // slot（§3.3）。
+// @bdd-scenario: DS-E7
 func TestClaudeApprovalCarriesWSID(t *testing.T) {
 	a, ui := newTestApp(t)
 	writeMultiTurnClaude(t, a)
@@ -381,6 +383,7 @@ func TestSecondSessionOfSameProviderDoesNotInheritResume(t *testing.T) {
 // D5 等價改寫：舊實作的 ResetView 是 provider-keyed 的破壞性寫入，只能在
 // 「不明確」時整段跳過（代價：New 在跨重啟那一維沒有效果）。per-WSID 之後
 // **無條件執行**，保證換成「只影響自己那一筆」。
+// @bdd-scenario: DS-E6
 func TestNewSessionDoesNotResetAnotherSessionsRestoreEntry(t *testing.T) {
 	a, _ := newTestApp(t)
 	a.wsReg = &stubRegistry{}
@@ -524,6 +527,7 @@ func TestProviderRestoreUnambiguousUsesBothSources(t *testing.T) {
 // 舊實作靠「移除時無條件清掉 provider-keyed 的 restore 身分」達成，代價是存活的
 // 手足一併失去續聊；現在靠 tombstone ＋ per-WSID 讀取，B 讀的本來就是自己的
 // entry（空的），而 A 的 entry 就算還留著 id 也已被 tombstone 擋住。
+// @bdd-scenario: DS-E10
 func TestRemovedSessionsResumeIsNotInheritedByNextSession(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)

@@ -326,6 +326,7 @@ func TestGate2BuildDecisionRejectedRequiresEmptyInput(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: PG-03, PG-04
 func TestGate2BuildDecisionApproved(t *testing.T) {
 	// Deliberately out of task_id order (T2 before T1): BuildDecision must
 	// sort its output by task_id rather than relying on the committed

@@ -11,6 +11,7 @@ import (
 // 決定是否標記 data-conflict="true"。兩個 sentinel 已存在於 app.go
 // （ErrSpecWriteConflict / ErrPlanWriteConflict），本測試只驗證訊息格式，不驗證
 // errors.Is 語意——預期現在就會通過（非 expected-red）。
+// @bdd-scenario: SPE-11
 func TestWriteConflictMessage(t *testing.T) {
 	const want = "write conflict: expected_digest"
 

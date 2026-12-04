@@ -499,6 +499,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     mocks.PlanRead.mockResolvedValue({ content: '', digest: 'sha256:stub' })
   })
 
+  // @bdd-scenario: SPE-01
   it('T2-P：編輯器文件改變→buffer 等於編輯器內容、dirty 為真', async () => {
     const write = vi.fn().mockResolvedValue('sha256:new')
     const w = mountWithI18n(PlanWorkspace, { props: { path: 'plan/a.yaml', write } })
@@ -513,6 +514,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(write).toHaveBeenCalledWith('plan/a.yaml', 'edited content', 'sha256:stub') // buffer 即送出內容
   })
 
+  // @bdd-scenario: SPE-02
   it('T3-P：存後重載——重載前 saved／digest／dirty 斷言', async () => {
     const store = makeFileStore({
       'plan/a.yaml': { content: 'plan a original content', digest: 'sha256:stub' },
@@ -541,6 +543,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(getView(w).state.doc.toString()).toBe('plan a edited via real input') // 重載後文件等於已儲存內容
   })
 
+  // @bdd-scenario: SPE-04
   it('T5-P：編輯回原內容→dirty 為假', async () => {
     const write = vi.fn().mockResolvedValue('sha256:new')
     const w = mountWithI18n(PlanWorkspace, { props: { path: 'plan/a.yaml', write } })
@@ -555,6 +558,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeDefined() // 回到與 saved 相同→dirty 假
   })
 
+  // @bdd-scenario: SPE-05
   it('T6-P：儲存中續打——成功後 saved 為送出時內容，續打後仍 dirty', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -576,6 +580,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeUndefined()
   })
 
+  // @bdd-scenario: SPE-06
   it('T7-P：儲存中封鎖——再次儲存／切檔皆不執行，data-busy 反映', async () => {
     let resolveWrite: (d: string) => void = () => {}
     const write = vi.fn().mockImplementation(() => new Promise<string>(r => { resolveWrite = r }))
@@ -608,6 +613,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.attributes('data-busy')).toBe('')
   })
 
+  // @bdd-scenario: SPE-07
   it('T8-P：過期世代丟棄——切檔後先前的延遲回應到達時整筆丟棄', async () => {
     // 先讓第一次載入正常完成，CM6 才會初始化（onMounted 內 initEditor 排在
     // loadFile 之後，見 PlanWorkspace.vue）。
@@ -631,6 +637,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeDefined() // 未被寫入→仍等於 saved(B)→dirty 假
   })
 
+  // @bdd-scenario: SPE-08
   it('T8b-P：A→B→A——先前 A 回應延遲，經過 B 後回到 A，該延遲回應仍須丟棄', async () => {
     const w = mountWithI18n(PlanWorkspace, { props: { path: 'plan/seed.yaml' } })
     await flushEditor()
@@ -660,6 +667,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(view.state.doc.toString()).toBe('A content (second load)') // 不被第一次的過期回應覆蓋
   })
 
+  // @bdd-scenario: SPE-09
   it('T8c-P：載入中編輯器真正暫停——裝飾性標記＋CM6 實際 contenteditable＋load 期間 dispatch 不回寫 buffer', async () => {
     // 先讓第一次載入正常完成，CM6 才會初始化（同 T8-P），才能拿到可觀察的 view
     // 來斷言載入中的 contenteditable。
@@ -701,6 +709,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
   // 的寫入前預檢（也呼叫 PlanRead）不相容，改為斷言「恰好 2 次＝mount 一次＋
   // 預檢一次，衝突本身不觸發任何額外 reload」，行為契約（三者不變、不自動重載）
   // 不變。情境 B（預檢已發現外部變更→writer 呼叫次數 0）見下方 A1b-1 describe。
+  // @bdd-scenario: SPE-11
   it('T9-P：衝突（情境 A：預檢成功後端才拒絕）——[data-test=save-error][data-conflict=true]，三者不變，不自動重載，dirty 依內容比較', async () => {
     const write = vi.fn().mockRejectedValue(new Error('write conflict: expected_digest does not match current file'))
     const w = mountWithI18n(PlanWorkspace, { props: { path: 'plan/a.yaml', draft: 'v1', write } })
@@ -724,6 +733,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(usePlan().currentDigest).toBe('sha256:stub') // 持有的 digest 不得被衝突分支動到
   })
 
+  // @bdd-scenario: SPE-12
   it('T10-P：非衝突錯誤——原文顯示且無 data-conflict，三者不變，dirty 依內容比較', async () => {
     const write = vi.fn().mockRejectedValue(new Error('boom: disk full'))
     const w = mountWithI18n(PlanWorkspace, { props: { path: 'plan/a.yaml', draft: 'v1', write } })
@@ -743,6 +753,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeDefined()
   })
 
+  // @bdd-scenario: SPE-17
   it('T14a：confirmBump 只更新 buffer 與編輯器，不呼叫 PlanWrite，saved／digest 不變', async () => {
     const bufferText = 'plan_id: a\nanalysis_base_commit: "old000"\n'
     const bumpPreview = {
@@ -768,6 +779,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeUndefined() // saved 未動→內容已異動→dirty 真
   })
 
+  // @bdd-scenario: SPE-18
   it('T14b：applyDraft 只更新 buffer——不同於 saved→dirty 真；恰等於 saved→dirty 假', async () => {
     // 前半段（不同於 saved）同時證明 applyDraft 不得一併更新 saved：若它更新了，
     // dirty 會變成假，這條就會紅。後半段是「結果恰等於 saved 不得誤報未儲存」。
@@ -788,6 +800,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.find('[data-test=save]').attributes('disabled')).toBeDefined() // 套用結果等於 saved→dirty 假
   })
 
+  // @bdd-scenario: SPE-22
   it('T14f：confirmBump 等待期間切檔被阻止，未續打且版本相符→套用結果並解除封鎖', async () => {
     const bufferText = 'plan_id: a\nanalysis_base_commit: "old000"\n'
     const bumpPreview = {
@@ -818,6 +831,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(w.attributes('data-busy')).toBe('') // 解除封鎖
   })
 
+  // @bdd-scenario: SPE-23
   it('T14g(a)：confirmBump 等待期間續打使 buffer 版本過期→回應不套用、續打內容保留、data-stale=true', async () => {
     const bufferText = 'plan_id: a\nanalysis_base_commit: "old000"\n'
     const bumpPreview = {
@@ -847,6 +861,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(view.state.doc.toString()).toContain('extra: line') // 續打內容保留，回應不套用
   })
 
+  // @bdd-scenario: SPE-24
   it('T14g(b)：confirmBump 等待期間文件識別被替換→同版本過期處置', async () => {
     const bufferText = 'plan_id: a\nanalysis_base_commit: "old000"\n'
     const bumpPreview = {
@@ -883,6 +898,7 @@ describe('PlanWorkspace 非同步儲存契約（A1a-1，expected-red）', () => 
     expect(usePlan().currentContent).toBe('other file content') // 回應不得覆蓋目前（other）檔的 buffer
   })
 
+  // @bdd-scenario: SPE-25
   it('T14h：confirmBump 後端真正錯誤——原訊息保留在 bump-error 且無 data-stale，解除封鎖', async () => {
     const bufferText = 'plan_id: a\nanalysis_base_commit: "old000"\n'
     const bumpPreview = {
@@ -957,6 +973,7 @@ describe('PlanWorkspace 切檔守衛（A1a-2，expected-red）', () => {
     expect(view.state.doc.toString()).toBe('plan a edited') // 編輯器仍停在原檔未儲存內容
   })
 
+  // @bdd-scenario: SPE-13
   it('G2-P：G1 情境下點擊 discard→新檔正式載入，read 被呼叫且編輯器內容變成新檔內容', async () => {
     const store = makeFileStore({
       'plan/a.yaml': { content: 'plan a original', digest: 'sha256:a0' },
@@ -977,6 +994,7 @@ describe('PlanWorkspace 切檔守衛（A1a-2，expected-red）', () => {
     expect(getView(w).state.doc.toString()).toBe('plan b original')
   })
 
+  // @bdd-scenario: SPE-14
   it('G3-P：G1 情境下點擊 keep→維持原檔，read 未被呼叫，編輯器仍是未儲存內容', async () => {
     const store = makeFileStore({
       'plan/a.yaml': { content: 'plan a original', digest: 'sha256:a0' },
@@ -1183,6 +1201,7 @@ describe('PlanWorkspace 外部檔案變更（A1b-1）', () => {
     return handler!
   }
 
+  // @bdd-scenario: SPEC-EXT-01
   it('C1：寫入已送出→期間觸發 focus→寫入成功回應仍被套用（savedContent／digest 確實更新）', async () => {
     const store = makeFileStore({ 'plan/a.yaml': { content: 'orig', digest: 'sha256:a0' } })
     mocks.PlanRead.mockImplementation(store.read)
@@ -1321,6 +1340,7 @@ describe('PlanWorkspace 外部檔案變更（A1b-1）', () => {
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-02
   it('條款12：預檢等待期間把 buffer 改回 savedContent（dirty→false）→仍中止、writer 呼叫次數 0、不自動重載', async () => {
     mocks.PlanRead.mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
     let resolvePrecheck: (v: { content: string; digest: string }) => void = () => {}
@@ -1351,6 +1371,7 @@ describe('PlanWorkspace 外部檔案變更（A1b-1）', () => {
     expect(abort.text()).toContain('本次儲存已中止') // writeAborted 中止原因
   })
 
+  // @bdd-scenario: SPE-10
   it('T9-P 情境 B：寫入前預檢已發現外部變更→writer 呼叫次數 0，顯示中止原因', async () => {
     mocks.PlanRead.mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
     mocks.PlanRead.mockResolvedValueOnce({ content: 'changed on disk', digest: 'sha256:b0' }) // 預檢：digest 不符
@@ -1788,6 +1809,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     return handler!
   }
 
+  // @bdd-scenario: SPEC-EXT-C01
   it('三選一出現：背景 detected 出現', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -1811,6 +1833,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C02
   it('三選一出現：前景 writeAborted 出現', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -1866,6 +1889,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C03
   it('保留本地：基準不變、writer 未呼叫、提示關閉；再按儲存仍被中止', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -1896,6 +1920,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     expect(w.find('[data-test=external-abort]').exists()).toBe(true)
   })
 
+  // @bdd-scenario: SPEC-EXT-C04
   it('重新載入：buffer／saved／基準＝磁碟；提示關閉', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -1949,6 +1974,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C05
   it('重新載入捨棄範圍：點擊後、回應前又打字 → 新輸入保留、顯示 reloadKeptNewInput、三選一仍在', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -2086,6 +2112,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C06
   it('compare 開啟：左欄＝開啟當下 buffer、右欄＝開啟時重讀的內容；兩欄有標題', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -2175,6 +2202,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C07
   it('compare 右欄失敗：顯示失敗、不沿用舊內容，本地內容保留', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' }) // mount
@@ -2321,6 +2349,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C08
   it('F1 樣式：notice／detected 為 notice class（資訊）', async () => {
     // notice：無未儲存內容，自動重載
     mocks.PlanRead
@@ -2354,6 +2383,7 @@ describe('PlanWorkspace 外部檔案變更三選一與比較（A1b-2）', () => 
     addSpy2.mockRestore()
   })
 
+  // @bdd-scenario: SPEC-EXT-C08
   it('F1 樣式：readFailed／deleted 為 err class（錯誤）', async () => {
     mocks.PlanRead
       .mockResolvedValueOnce({ content: 'orig', digest: 'sha256:a0' })

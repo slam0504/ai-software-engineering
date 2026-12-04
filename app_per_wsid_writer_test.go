@@ -75,6 +75,8 @@ func registryEntryOf(t *testing.T, a *App, w appcore.WSID) wsregistry.Entry {
 // mutation（各自只打壞一條）：
 //   - CommitResume 改回 provider-keyed（兩筆共用一個 key）→ A、B 讀到同一個 id。
 //   - 把 wsReg 寫入拿掉 → 重啟後兩筆都是空字串。
+//
+// @bdd-scenario: DS-E9
 func TestResumeIdentityIsPerWSIDAndSurvivesRestart(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)
@@ -126,6 +128,7 @@ func TestResumeIdentityIsPerWSIDAndSurvivesRestart(t *testing.T) {
 // argv 那一刻起變成事實的。
 //
 // mutation：registryResume 改成讀任何一個 provider 級來源 → 兩條 argv 帶同一個 id。
+// @bdd-scenario: DS-E9
 func TestBothSessionsAutoResumeAfterRestart(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)
@@ -244,6 +247,7 @@ func TestSiblingKeepsResumeWhenAnotherSessionIsRemoved(t *testing.T) {
 // provider entry；現在靠 tombstone ＋ registryResume 的 RemovedAt 判斷）。
 //
 // mutation：registryResume 拿掉 RemovedAt 檢查 → 這條轉紅。
+// @bdd-scenario: DS-E10
 func TestRemovedSessionResumeIsNotReadableAfterRestart(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)
@@ -284,6 +288,8 @@ func TestRemovedSessionResumeIsNotReadableAfterRestart(t *testing.T) {
 //  1. 拿掉 NewSession 的 wsReg.ResetView → boundary 為空 → 舊 turn 全部回來。
 //  2. 拿掉 LoadTurnsBefore 的 rec.FirstEventID 過濾 → 舊 turn 回來。
 //  3. 拿掉尾端 tail 的 after 過濾 → 未完成 turn 的舊事件回來。
+//
+// @bdd-scenario: DS-E10
 func TestNewSessionViewBoundaryHidesOlderTurns(t *testing.T) {
 	a, _ := newTestApp(t)
 	bootRegistry(t, a)

@@ -43,6 +43,7 @@ describe('DualPane（雙 pane 並看＋單一 focused pane 操作語意，§3.7�
     s.sessions['w2'].active = true
   })
 
+  // @bdd-scenario: DS-E1
   it('兩 pane 皆 live，背景 pane 持續更新', async () => {
     const s = useSession()
     s.registerSession({ wsid: 'w1', provider: 'claude', taskLabel: '' })
@@ -63,6 +64,7 @@ describe('DualPane（雙 pane 並看＋單一 focused pane 操作語意，§3.7�
     expect(w.find('[data-test=pane-1] [data-test=composer]').exists()).toBe(false)
   })
 
+  // @bdd-scenario: DS-E1
   it('點另一 pane 切焦點但不卸載', async () => {
     const s = useSession()
     s.pin(0, 'w1'); s.pin(1, 'w2'); s.setFocus(0)
@@ -74,6 +76,7 @@ describe('DualPane（雙 pane 並看＋單一 focused pane 操作語意，§3.7�
     expect(w.find('[data-test=pane-1]').element).toBe(before)
   })
 
+  // @bdd-scenario: DS-E2
   it('A 執行中仍可切 B 送出', async () => {
     const s = useSession()
     s.pin(0, 'w1'); s.pin(1, 'w2')
@@ -90,6 +93,7 @@ describe('DualPane（雙 pane 並看＋單一 focused pane 操作語意，§3.7�
   // 因此改為真的 mount SettingsBar（不是 DualPane），驗證它的 End 只作用於
   // focused pane 的 WSID——雙 pane 情境下 focus 切到 pane 1（w2）時，SettingsBar
   // 仍讀 s.focusedWsid，行為與單 pane 時一致。
+  // @bdd-scenario: DS-E6
   it('SettingsBar 的 End 只作用於 focused pane', async () => {
     const s = useSession()
     s.pin(0, 'w1'); s.pin(1, 'w2'); s.setFocus(1)

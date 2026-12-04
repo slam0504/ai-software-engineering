@@ -23,6 +23,7 @@ function mountBanner(over: { confirm?: (p: string) => Promise<void>; refresh?: (
 describe('WorkspaceConfirmBanner', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  // @bdd-scenario: WC-01
   it('required && !confirmed：role="alert"、--err 樣式，顯示實際目錄、來源與原因', async () => {
     const wsc = useWorkspaceConfirmation()
     await wsc.refresh(async () => PENDING)
@@ -59,12 +60,14 @@ describe('WorkspaceConfirmBanner', () => {
     expect(w.find('[data-test=ws-alert]').exists()).toBe(false)
   })
 
+  // @bdd-scenario: WC-11
   it('尚未取得 status：顯示 loading（role="status"），不是警示', () => {
     const { w } = mountBanner()
     expect(w.find('[data-test=ws-loading]').attributes('role')).toBe('status')
     expect(w.find('[role="alert"]').exists()).toBe(false)
   })
 
+  // @bdd-scenario: WC-11
   it('查詢失敗：role="alert" 顯示原因，並可重新查詢', async () => {
     const wsc = useWorkspaceConfirmation()
     await wsc.refresh(async () => { throw new Error('app 尚未完成啟動') })
@@ -76,6 +79,7 @@ describe('WorkspaceConfirmBanner', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
+  // @bdd-scenario: WC-02
   it('確認成功：點擊 → 對話 → 確認 → 以 status.workspace 原樣呼叫 ConfirmWorkspace，並重新查詢', async () => {
     const wsc = useWorkspaceConfirmation()
     await wsc.refresh(async () => PENDING)
@@ -105,6 +109,7 @@ describe('WorkspaceConfirmBanner', () => {
     expect(wsc.blockKind).toBe('pending')
   })
 
+  // @bdd-scenario: WC-03
   it('取消：只關閉這次確認操作——不呼叫 binding、不改變狀態', async () => {
     const wsc = useWorkspaceConfirmation()
     await wsc.refresh(async () => PENDING)

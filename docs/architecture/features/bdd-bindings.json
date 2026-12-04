@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "description": "Verified test-metadata bindings for test files owned by parallel milestones (M1/M3). The bddtrace scanner verifies that each referenced file and exact test declaration exists on disk.",
+  "bindings": [
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-S-tab：Spec dirty 時點另一個 tab 按鈕→守衛出現、Spec 未被卸載、tab 未切走；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-S-filetree：Spec dirty 時 FileTree 選檔→守衛出現、selectedFile／tab 未變；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-S-goresubmit：Spec dirty 時 go-resubmit(gate2)→守衛出現、tab 未變（未切到 plan）；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-P-tab：Plan dirty 時點另一個 tab 按鈕→守衛出現、Plan 未被卸載、tab 未切走；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-P-filetree：Plan dirty 時 FileTree 選檔→守衛出現、selectedFile／tab 未變；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-15",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G4-P-goresubmit：Plan dirty 時 go-resubmit(gate1)→守衛出現、tab 未變（未切到 spec）；keep 後維持原狀"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-S-tab：G4-S-tab 情境下點 discard→導航真正完成，切到 plan tab"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-S-filetree：G4-S-filetree 情境下點 discard→導航真正完成，selectedFile 設定且切到 preview"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-S-goresubmit：G4-S-goresubmit 情境下點 discard→導航真正完成，切到 plan tab 且 planFocusPath 設定"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-P-tab：G4-P-tab 情境下點 discard→導航真正完成，切到 spec tab"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-P-filetree：G4-P-filetree 情境下點 discard→導航真正完成，selectedFile 設定且切到 preview"
+    },
+    {
+      "scenario_id": "SPE-16",
+      "file": "frontend/src/App.test.ts",
+      "test_name": "G5-P-goresubmit：G4-P-goresubmit 情境下點 discard→導航真正完成，切到 spec tab"
+    },
+    {
+      "scenario_id": "TCA-01",
+      "file": "internal/evidence/runner_test.go",
+      "test_name": "TestRun_ExpectedRed_RedStatePasses"
+    },
+    {
+      "scenario_id": "TCA-01",
+      "file": "internal/evidence/runner_test.go",
+      "test_name": "TestRun_ExpectedRed_RejectsMutationPatch"
+    },
+    {
+      "scenario_id": "TCA-02",
+      "file": "internal/gatepolicy/tca_test.go",
+      "test_name": "TestTCABuildDecisionConsistencyValidator"
+    },
+    {
+      "scenario_id": "TCA-03",
+      "file": "internal/gatepolicy/tca_test.go",
+      "test_name": "TestTCABuildDecisionConsistencyValidator"
+    },
+    {
+      "scenario_id": "TCA-04",
+      "file": "internal/gatepolicy/tca_test.go",
+      "test_name": "TestTCABuildDecisionConsistencyValidator"
+    },
+    {
+      "scenario_id": "TCA-05",
+      "file": "internal/gatepolicy/tca_test.go",
+      "test_name": "TestTCAReconcileBindingsGate2Approval"
+    },
+    {
+      "scenario_id": "TCA-06",
+      "file": "internal/gatepolicy/tca_test.go",
+      "test_name": "TestTCAReconcileBindingsBaseCommit"
+    }
+  ]
+}

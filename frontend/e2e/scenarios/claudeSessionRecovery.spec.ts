@@ -79,6 +79,7 @@ test.afterEach(async ({}, testInfo) => {
   }
 });
 
+// @bdd-scenario: DS-E9
 test('claude session recovery: round1 fresh → 真 end-session → 同一 pane 再送出 → round2 --resume S → 兩輪都 allow', async ({ page }) => {
   const env = readClaudeScenarioRunEnv();
   // **期望來自受版控 builder**；落地 fixture 只是交叉核對 setup 有沒有寫對。

@@ -45,6 +45,7 @@ describe('ApprovalDialog FIFO queue (M1.5 D7)', () => {
     expect(s.focused).toBe(1) // 彈出時自動切到來源 pane（僅第一筆）
   })
 
+  // @bdd-scenario: DS-E5
   it('promotes the next request after resolve and switches pane then', async () => {
     const w = mountWithI18n(ApprovalDialog)
     const s = panes()
@@ -70,6 +71,7 @@ describe('ApprovalDialog FIFO queue (M1.5 D7)', () => {
     expect(w.find('.pending').exists()).toBe(false)
   })
 
+  // @bdd-scenario: DS-E5B
   it('Esc denies only the displayed request with reason esc', async () => {
     const w = mountWithI18n(ApprovalDialog)
     panes()
@@ -92,6 +94,7 @@ describe('ApprovalDialog：未釘選來源的 transient presentation（§3.6.4�
     h.ResolveApproval.mockClear()
   })
 
+  // @bdd-scenario: DS-E5
   it('未釘選來源 transient 顯示於次要 pane，allow 後恢復原釘選', async () => {
     const w = mountWithI18n(ApprovalDialog)
     const s = panes()

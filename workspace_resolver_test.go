@@ -82,6 +82,7 @@ func TestResolveWorkspaceWith_ValidEnvOutsideHomeNeedsNoConfirmation(t *testing.
 	}
 }
 
+// @bdd-scenario: WC-07
 func TestResolveWorkspaceWith_EnvEqualsHomeIsHome(t *testing.T) {
 	f := newWsFixture(t)
 	f.envDir = f.home
@@ -95,6 +96,7 @@ func TestResolveWorkspaceWith_EnvEqualsHomeIsHome(t *testing.T) {
 }
 
 // H1：os.Stat 會跟隨 symlink，所以指向家目錄的 symlink 也是 isHome。
+// @bdd-scenario: WC-07
 func TestResolveWorkspaceWith_SymlinkToHomeIsHome(t *testing.T) {
 	f := newWsFixture(t)
 	link := filepath.Join(f.root, "link-to-home")
@@ -112,6 +114,7 @@ func TestResolveWorkspaceWith_SymlinkToHomeIsHome(t *testing.T) {
 }
 
 // Invariant：家目錄底下的子目錄以目錄身分判定，不因路徑前綴相同而被判成 isHome。
+// @bdd-scenario: WC-05
 func TestResolveWorkspaceWith_ProjectUnderHomeIsNotHome(t *testing.T) {
 	f := newWsFixture(t)
 	f.envDir = realDir(t, filepath.Join(f.home, "projects", "foo"))
@@ -124,6 +127,7 @@ func TestResolveWorkspaceWith_ProjectUnderHomeIsNotHome(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-07
 func TestResolveWorkspaceWith_CwdIsHome(t *testing.T) {
 	f := newWsFixture(t)
 	f.cwd = f.home // 在終端機 cd ~ 後啟動
@@ -144,6 +148,7 @@ func TestResolveWorkspaceWith_CwdProjectNeedsNoConfirmation(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-06
 func TestResolveWorkspaceWith_InvalidEnvFallsBackToCwd(t *testing.T) {
 	f := newWsFixture(t)
 	f.envDir = filepath.Join(f.root, "does-not-exist")
@@ -163,6 +168,7 @@ func TestResolveWorkspaceWith_InvalidEnvFallsBackToCwd(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-06
 func TestResolveWorkspaceWith_EnvMkdirFailureIsClassified(t *testing.T) {
 	f := newWsFixture(t)
 	f.envDir = realDir(t, filepath.Join(f.root, "readonly-proj"))
@@ -198,6 +204,7 @@ func TestResolveWorkspaceWith_InvalidEnvFallsBackToHome(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-01
 func TestResolveWorkspaceWith_FinderLaunchFallsBackToHome(t *testing.T) {
 	f := newWsFixture(t) // 沒有 env
 	f.env.Getwd = func() (string, error) { return "/", nil }
@@ -208,6 +215,7 @@ func TestResolveWorkspaceWith_FinderLaunchFallsBackToHome(t *testing.T) {
 	}
 }
 
+// @bdd-scenario: WC-08
 func TestResolveWorkspaceWith_AllCandidatesFailFallsBackToTmp(t *testing.T) {
 	f := newWsFixture(t)
 	f.envDir = filepath.Join(f.root, "nope")
@@ -250,6 +258,7 @@ func TestResolveWorkspaceWith_HomeCandidateMkdirFailsThenTmp(t *testing.T) {
 
 // R1 (d)：家目錄身分無法判定——HomeDir 失敗、或 Stat 家目錄／workspace 失敗——都要記成 unknown，
 // 即使 env 本身完全正常。
+// @bdd-scenario: WC-09
 func TestResolveWorkspaceWith_HomeIdentityUnknown(t *testing.T) {
 	cases := []struct {
 		name string

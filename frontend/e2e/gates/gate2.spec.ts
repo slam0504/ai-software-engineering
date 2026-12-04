@@ -59,6 +59,7 @@ test.afterEach(async ({}, testInfo) => {
   recorder = undefined;
 });
 
+// @bdd-scenario: PG-01, PG-02, PG-03, PG-04
 test('Gate 2：G2-N1 → Gate1 核可 → G2-N2..N5 → G2-P1（三個合法風險組合）', async ({ page }) => {
   // review #448 reviewer 裁定：診斷 run 量到 Gate2 送核 native 端約
   // 13.9 秒（29 次依序 git wrapper 呼叫），原本 15 秒的功能等待沒有餘裕。
