@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "scenario_id": "A9",
+  "description": "Self-contained deterministic A9 Gate 2 stale -> escalation -> override -> supersede regression fixture (replaces fragile external acceptance workspace dependency).",
+  "bundle_digest": "sha256:2a19b0a06d2dc0622bf2e095aba7e9e916f5cd634ddba982d5433d72e7d07b0a",
+  "approver": {
+    "name": "eason_tseng",
+    "email": ""
+  },
+  "subject": "plan:a9",
+  "plan_id": "a9",
+  "artifacts": {
+    "spec_files": {
+      "spec/glossary.md": "# A9 Fixture Spec\n\n- gate_journal: append-only approval log\n"
+    },
+    "risk_policy_yaml": "version: 1\ndefault_tier: medium\nrules: []\n",
+    "permission_yaml": "permission_schema: 1\nallow: []\nask: []\ndeny: []\n",
+    "plan_v1_yaml": "plan_id: a9\nspec_manifest: sha256:f3e6751e859ccc67509eedb1e9052225d517f1e359c9ca72a609565e9e821a5d\nrisk_policy: sha256:696e50f199e780567007611967c04cf08d39002e57432243b2ba11b15e61cbfb\ntasks:\n  - id: T1\n    title: Walking skeleton gate journal append\n    impact:\n      contexts: [gate]\n      modules: [internal/gate]\n    minimum_risk_tier: medium\n    planner_risk_tier: medium\n",
+    "plan_v2_yaml": "plan_id: a9\nspec_manifest: sha256:f3e6751e859ccc67509eedb1e9052225d517f1e359c9ca72a609565e9e821a5d\nrisk_policy: sha256:696e50f199e780567007611967c04cf08d39002e57432243b2ba11b15e61cbfb\ntasks:\n  - id: T1\n    title: Walking skeleton gate journal append\n    impact:\n      contexts: [gate]\n      modules: [internal/gate]\n    minimum_risk_tier: medium\n    planner_risk_tier: high\n"
+  },
+  "recorded_digests": {
+    "spec_manifest": "sha256:f3e6751e859ccc67509eedb1e9052225d517f1e359c9ca72a609565e9e821a5d",
+    "plan_v1": "sha256:5404e2d89372e25187315fb99dea7f0f2d8307e797694363a14c13440de49f81",
+    "plan_v2": "sha256:579859307eda271d04ad88e604a832a6a88a01f3296623f40d6e285f26b531a6",
+    "base_commit_v1": "git:sha1:84125c667473cc10ca0f9fd1ebbde54ff373763b",
+    "base_commit_v2": "git:sha1:bed3640660df4a7e470e5e0335ce5897da4c9f56",
+    "risk_policy": "sha256:696e50f199e780567007611967c04cf08d39002e57432243b2ba11b15e61cbfb",
+    "permission_manifest": "sha256:769cbef3e93f638d382acc19c3c2decf13a281b83454a2cb0b68424a1bb0fa92"
+  },
+  "journal_timeline": [
+    {
+      "step": 1,
+      "kind": "gate_approved_initial",
+      "approval_id": "01M0XZEHN4000DRB364G09H7NM",
+      "base_commit": "git:sha1:84125c667473cc10ca0f9fd1ebbde54ff373763b",
+      "plan_digest": "sha256:5404e2d89372e25187315fb99dea7f0f2d8307e797694363a14c13440de49f81",
+      "selected_risk_tier": "medium",
+      "override_reason": ""
+    },
+    {
+      "step": 2,
+      "kind": "gate_stale_and_escalation_open",
+      "approval_id": "01M0XZEHN4000DRB364G09H7NM",
+      "stale_cause": "plan changed",
+      "evidence_ref": "sha256:579859307eda271d04ad88e604a832a6a88a01f3296623f40d6e285f26b531a6",
+      "escalation": {
+        "escalation_id": "01M0XZG000000A9STALE000001",
+        "state": "open",
+        "block_scope": "gate2:a9"
+      }
+    },
+    {
+      "step": 3,
+      "kind": "gate_approved_corrected_supersede",
+      "approval_id": "01M0XZJR9M0002FYPQFQH63E14",
+      "supersedes": "01M0XZEHN4000DRB364G09H7NM",
+      "base_commit": "git:sha1:bed3640660df4a7e470e5e0335ce5897da4c9f56",
+      "plan_digest": "sha256:579859307eda271d04ad88e604a832a6a88a01f3296623f40d6e285f26b531a6",
+      "selected_risk_tier": "medium",
+      "override_reason": "walking skeleton 僅動 gate journal 附加路徑，回歸面窄；抽驗用途接受中風險控管",
+      "escalation": {
+        "escalation_id": "01M0XZG000000A9STALE000001",
+        "state": "resolved",
+        "block_scope": "gate2:a9"
+      }
+    }
+  ],
+  "corpus_checkpoints": [
+    {
+      "corpus_case_name": "a9-1-initial-approved",
+      "facts_digest": "sha256:2b15619daacf7398561a4ba7e3dcdeeedb2fe0685b0423c7e64aa3c027d7ffa8",
+      "bound_plan_key": "plan_v1",
+      "current_plan_key": "plan_v1",
+      "base_commit_key": "base_commit_v1",
+      "planner_risk_tier": "medium",
+      "selected_risk_tier": "medium",
+      "override_reason": "",
+      "escalations": [],
+      "expected_truth": "true",
+      "expected_primary_rule_id": "",
+      "expected_outcome": "pass"
+    },
+    {
+      "corpus_case_name": "a9-2-stale-blocked-r11",
+      "facts_digest": "sha256:e47e4b31e26518a2c93f625f1070137f7fc4aa7fd564f0bc0687cf8e12e89a7c",
+      "bound_plan_key": "plan_v1",
+      "current_plan_key": "plan_v2",
+      "base_commit_key": "base_commit_v1",
+      "planner_risk_tier": "medium",
+      "selected_risk_tier": "medium",
+      "override_reason": "",
+      "escalations": [],
+      "expected_truth": "false",
+      "expected_primary_rule_id": "R11",
+      "expected_outcome": "blocked"
+    },
+    {
+      "corpus_case_name": "a9-3-corrected-approved-override",
+      "facts_digest": "sha256:20743a0cf7f336d3fd2fa4f4550d89e88c3f1a91c1780a4464936d99da918884",
+      "bound_plan_key": "plan_v2",
+      "current_plan_key": "plan_v2",
+      "base_commit_key": "base_commit_v2",
+      "planner_risk_tier": "high",
+      "selected_risk_tier": "medium",
+      "override_reason": "walking skeleton 僅動 gate journal 附加路徑，回歸面窄；抽驗用途接受中風險控管",
+      "escalations": [],
+      "expected_truth": "true",
+      "expected_primary_rule_id": "",
+      "expected_outcome": "pass"
+    }
+  ]
+}
