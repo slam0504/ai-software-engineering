@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Milestone](https://img.shields.io/badge/milestone-M3b-blue.svg)
+![Milestone](https://img.shields.io/badge/milestone-M4_Vertical_Slice-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Wails](https://img.shields.io/badge/wails-2.x-DF0000.svg)
 ![Go](https://img.shields.io/badge/go-1.26+-00ADD8.svg)
@@ -14,7 +14,7 @@
 
 AI 寫程式碼很快，但「規格理解對不對、計畫的風險誰承擔、測試證據可不可信」仍需要人把關。
 SDLC Workbench 把這些把關點做成明確的關卡（gate）：AI 負責草擬，人類審核後核可，每個決定都寫入
-只允許附加的稽核紀錄——從撰寫規格、核可計畫、驗證測試證據，到與 AI 多輪對話實作，
+只允許附加的稽核紀錄——從撰寫規格、核可計畫、驗證測試證據、綁定 TaskRun 實作與建立 PR／讀取 checks，到 Gate 3 晉升決議，
 全部在同一個桌面 app 內完成。
 
 適合想把 Claude Code／Codex 納入有紀律開發流程的工程師：既要 AI 的速度，也要每一步可追溯、可稽核。
@@ -53,22 +53,33 @@ Workbench 有兩層，各自獨立可用：
 **對話工作台（隨開即用）**——雙 provider、多 session 的 AI 對話環境：送訊息、看串流輸出、
 核可工具呼叫、重啟後自動恢復。不需要走任何流程關卡就能使用。
 
-**SDLC 流程關卡**——把「規格 → 計畫 → 測試契約」的每一步變成明確的核可節點。
+**SDLC 流程關卡**——把「規格 → 計畫 → 測試契約 → TaskRun 實作 → PR／Checks → Gate 3」的每一步變成明確的核可節點。
 AI 協助草擬與實作，核可決定由人作成、並留有紀錄：
 
-> **Enforcement 邊界**——Gate 1、Gate 2 與 TCA 約束的是規格、計畫、測試契約及其證據。
-> 一般 Claude／Codex session **不會**自動取得已核可內容，也不會依 `permissions_ref` 或
-> 計畫範圍限制檔案操作；工具核可只決定單次呼叫是否放行。目前版本尚無
-> implementation-output gate——Gate 3 與平台 enforcement 屬未開始的 M4（見里程碑）。
+> **Enforcement 邊界**——Gate 1、Gate 2 與 TCA 約束規格、計畫、測試契約及其證據；
+> `TaskRun`（`C1a`）於顯式啟動實作任務時，將已核可的規格、計畫、風險決議、權限清單（`plan/permissions/**`）
+> 與 TCA 快照不可變地綁定並注入專屬 Claude 實作 session，收集 `implementation_evidence`；
+> `C1b` 透過 GitHub forge adapter 建立／同步 PR 並讀取 required checks；
+> `C1c` 透過 Gate 3 主控台（`gate3_promotion`）重驗綁定與 checks 後由人作成晉升決議，
+> 並附獨立的 `SC4` 瀏覽器走查（`C2`，[`frontend/e2e/playwright.sc4.config.ts`](frontend/e2e/playwright.sc4.config.ts)）。
+>
+> **明確非宣稱邊界**：一般隨開即用的 Claude／Codex 對話 session **不會**自動取得 TaskRun 核可內容，
+> 也不會依 `permissions_ref` 或計畫範圍限制檔案操作（工具核可仍只決定單次呼叫是否放行）；
+> Gate 3 **不會**自動合併 PR；`TaskRun` pilot 目前僅支援 Claude（Codex TaskRun 尚未實作），
+> Forge 目前僅支援 GitHub（GitLab 尚未實作）；另因 L1 CI native smoke（`B3b-CI-1a` 停於 T0、
+> `B3b-CI-1b`／`B3b-CI-2` 未授權／受阻）與實體 Mac 實機驗收（`B3b-RC-2`）尚未完成，
+> Workbench App 版本發布資格目前維持 **`NO-GO`**（見 [`docs/architecture/b3b-rc-checklist.md`](docs/architecture/b3b-rc-checklist.md)）。
 
 ```mermaid
 flowchart LR
   spec["撰寫規格<br/>spec/（Gherkin）"] --> g1["Gate 1<br/>規格核可"]
-  g1 --> plan["撰寫計畫 plan/（任務 DAG）<br/>＋宣告測試契約"]
+  g1 --> plan["撰寫計畫 plan/（任務 DAG）<br/>＋宣告測試契約／權限"]
   plan --> g2["Gate 2<br/>逐項任務風險決議<br/>（測試契約隨 plan 一併核可）"]
   g2 --> tc["依核可的測試契約<br/>產生測試證據"]
   tc --> tca["TCA<br/>測試契約核可"]
-  tca --> impl["與 AI 對話實作<br/>（核可內容由人自行帶入，<br/>系統不注入、不限制實作範圍）"]
+  tca --> tr["TaskRun／Impl（C1a）<br/>綁定快照至 Claude 實作<br/>收集 implementation_evidence"]
+  tr --> pr["PR／Checks（C1b）<br/>GitHub forge 建立 PR<br/>與讀取 required checks"]
+  pr --> g3["Gate 3（C1c）<br/>晉升核可決議<br/>（不自動合併；一般對話不注入）"]
 ```
 
 每個關卡各擋一類問題：
@@ -79,12 +90,16 @@ flowchart LR
   選得比規劃器建議低就必須填寫理由，低於政策底線一律拒絕。
 - **TCA（測試契約核可）**——測試證據要同時通過兩類驗證：預期失敗特徵相符（expected-red），
   以及刻意植入的錯誤能被同一組測試偵測（negative-control）——證明這組測試確實能偵測目標行為被破壞，證據才算數。
+- **TaskRun 與 Gate 3（實作綁定與晉升決議）**——`TaskRun` 將已核可的規格、計畫、風險與權限快照不可變地綁定至專屬 Claude 實作 session
+  （寫入獨立的 `taskruns.jsonl`，上游異動時轉為 **STALE** 並依凍結規則阻擋晉升）；
+  Gate 3 決議前強制重驗 TaskRun 現時性、GitHub PR required checks 與完整 review provenance（不篩除具效力 `CHANGES_REQUESTED`），
+  僅寫入人工晉升決議、**不自動合併 PR**。
 - **阻擋事項收件匣**——風險無法分類、綁定失效、證據執行異常等情況會自動建立阻擋項目，
   未解決前擋下對應的核可。
 
-所有核可、狀態轉移與 AI 對話事件都寫入只允許附加的稽核檔（workspace 的 `.workbench/`）；
-Gate、TCA 與阻擋事項的目前狀態一律由既有紀錄重新計算（projection），
-這三類紀錄沒有可直接修改的「目前狀態」欄位。
+所有核可、TaskRun 生命週期、狀態轉移與 AI 對話事件都寫入只允許附加的稽核檔（workspace 的 `.workbench/`）；
+Gate、TaskRun、TCA 與阻擋事項的目前狀態一律由既有紀錄重新計算（projection），
+沒有可直接修改的「目前狀態」欄位。
 
 ---
 
@@ -138,7 +153,7 @@ wails build                  # → build/bin/sdlc-workbench.app
    核可或拒絕都會寫入稽核紀錄；逾時預設拒絕（fail-closed）。
 5. **重啟驗證**——直接關掉 app 再開：未按「開新對話」的 session 會還原對話內容，下一輪自動接續前文。
 
-流程關卡（規格／計畫／測試契約）的入口是介面中的 Spec、Plan、TCA 工作區與 Gate 主控台，
+流程關卡（規格／計畫／測試契約／TaskRun／Gate 3）的入口是介面中的 Spec、Plan、TCA、TaskRun 工作區與 Gate 主控台，
 整體順序見上方[運作流程](#運作流程)。
 
 ### 測試
@@ -182,7 +197,7 @@ npm --prefix frontend run test:e2e:controls                 # 存檔判定受控
 npm --prefix frontend run selftest:all                      # 純函式 selftest（不需啟動 wails dev）
 ```
 
-> 完整的證據目錄結構、執行期環境變數、原生視窗隱藏（`StartHidden`）與限制、兩層網路判定、受版控產物檢查、負控制環境變數表、純函式 selftest 說明、offline sandbox 模式（`E2E_OFFLINE_SANDBOX=1`）與歷史已知限制，請見 [`docs/testing/browser-e2e.md`](docs/testing/browser-e2e.md)。
+> 完整的證據目錄結構、執行期環境變數、原生視窗隱藏（`StartHidden`）與限制、兩層網路判定、受版控產物檢查、負控制環境變數表、純函式 selftest 說明、offline sandbox 模式（`E2E_OFFLINE_SANDBOX=1`）與歷史已知限制，請見 [`docs/testing/browser-e2e.md`](docs/testing/browser-e2e.md)。另附獨立的 `SC4` authoring-to-Gate-3 走查規格（`C2`，[`frontend/e2e/playwright.sc4.config.ts`](frontend/e2e/playwright.sc4.config.ts)），與預設 E2E suite 及一般 CI 隔離。
 
 ---
 
@@ -308,6 +323,20 @@ AI 要求變更檔案或執行指令之前，由你決定是否放行，核可�
 - **需由系統解除的項目** — STALE、binding 缺漏、journal degraded 等項目無法手動標記為已解決；
   修正原因後，系統會重新驗證並自動解除。使用者可標記為已知悉，但不會因此解除阻擋
 
+### TaskRun 與 Gate 3 垂直切片（M4 C1a–C1c、C2）
+
+將已核可的規格、計畫、風險決議、權限與 TCA 證據不可變地綁定至專屬實作 session，並串接 GitHub PR 與 Gate 3 晉升決議。
+
+- **TaskRun 快照與實作證據（C1a）** — 依已核可的 Gate 1／Gate 2／TCA 與 `plan/permissions/<id>.yaml`（`permission_schema: 1`）
+  建立不可變 `TaskRunPayloadV1` 快照並寫入獨立的 `taskruns.jsonl`；僅對顯式啟動的 Claude pilot TaskRun session
+  自動注入核可上下文並收集 `implementation_evidence`（結構化命令於 detached worktree 執行、禁止路徑逃逸）；
+  上游異動或 `RemoveSession` 依 STALE 與凍結規則處理
+- **GitHub Forge 與 Gate 3 接線（C1b）** — `internal/forge/github.go` 實作 PR 建立／同步、required-check 狀態讀取與完整 review 重讀
+  （不篩除具效力 `CHANGES_REQUESTED`），透過 `Gate3Deps` 接線 `gate3_promotion` 重驗；**不執行自動合併 PR**
+- **UI 與 SC4 走查（C1c／C2）** — 新增 `TaskRunWorkspace.vue` 並擴充 `GateConsole.vue`／`SessionList.vue`；
+  `C2` 提供獨立 [`frontend/e2e/playwright.sc4.config.ts`](frontend/e2e/playwright.sc4.config.ts) 走查 Spec → Gate 1 → Plan → Gate 2 → TCA → TaskRun → PR → Gate 3（與預設 E2E suite 隔離）
+- **未涵蓋邊界** — 一般隨開即用的對話 session 不會自動注入 TaskRun 上下文；Codex TaskRun pilot 與 GitLab forge adapter 尚未實作
+
 ### 繁體中文介面（i18n）
 - 以 vue-i18n（Composition API）提供繁體中文與完整英文語系，預設為繁體中文
 - 介面上的技術術語（例如 provider、session、token、Gherkin、oracle、commit）與資料契約欄位名維持原文，
@@ -365,48 +394,57 @@ AI 要求變更檔案或執行指令之前，由你決定是否放行，核可�
 flowchart TB
   subgraph app["sdlc-workbench.app"]
     ui["Vue 3 UI（Webview + Pinia）<br/>呈現與互動層"]
-    host["Go Host（app.go）<br/>Wails 接線層（thin binding）"]
+    host["Go Host（app.go ／ app_*.go）<br/>Wails 接線層（thin binding，15 檔拆分）"]
     subgraph core_group["核心領域模組（Go Core）"]
       appcore["appcore<br/>Session 編排（多 slot／coordinator／lease）"]
       contract["contract<br/>共享契約（Envelope v1／reducer）"]
       plan["plan<br/>計畫 YAML 解析／確定性驗證器／lineage"]
       gate["gate<br/>Gate 引擎（GatePolicy registry／journal／projection）"]
-      gp["gatepolicy<br/>Gate 2／TCA 規則（讀取 plan／evidence）"]
-      evd["evidence<br/>測試證據鏈（oracle-surface／CAS／runner／mutation）"]
+      gp["gatepolicy<br/>Gate 2／TCA／Gate 3 規則（讀 plan／evidence／forge）"]
+      evd["evidence<br/>測試證據鏈（oracle-surface／CAS／runner／impl）"]
       esc["escalation<br/>阻擋事項收件匣（journal／projection）"]
+      tr["taskrun<br/>TaskRun snapshot／journal／STALE"]
+      fg["forge<br/>GitHub PR／required-checks"]
     end
     ca["claude adapter<br/>stream-json → Event"]
     xa["codex adapter<br/>JSON-RPC → Event"]
   end
 
-  subgraph clis["外部 AI CLI"]
+  subgraph clis["外部 AI CLI 與代管平台"]
     cli1[("claude 子程序")]
     cli2[("codex app-server")]
+    gh[("GitHub REST API")]
   end
 
   subgraph storage["持久層（.workbench/）"]
     sink1[("events.jsonl／recordings／wire-logs")]
     sink2[("gate.jsonl／escalation.jsonl／evidence/")]
+    sink3[("taskruns.jsonl／audit.jsonl")]
   end
 
   ui <-->|"Wails events／bindings"| host
   host --> appcore
-  host --> plan & gate & evd & esc
+  host --> plan & gate & evd & esc & tr & fg
   host --> ca --> cli1
   host --> xa --> cli2
+  fg --> gh
   appcore --> contract
   ca --> contract
   xa --> contract
   gp --> gate
   gp --> plan
   gp --> evd
+  tr --> evd
+  tr --> gate
   appcore --> sink1
   gate --> sink2
   evd --> sink2
   esc --> sink2
+  tr --> sink3
+  host --> sink3
 ```
 
-完整容器圖原檔見 [`docs/architecture/diagrams/c4-container.mmd`](docs/architecture/diagrams/c4-container.mmd)。
+完整基礎容器圖原檔見 [`docs/architecture/diagrams/c4-container.mmd`](docs/architecture/diagrams/c4-container.mmd)（上圖已同步反映 PR #48 之 `taskrun`／`forge` 與 PR #49 之 `app.go` 拆分現況）。
 模組結構、關鍵設計約束（單一序列化事件入口、submission coordinator、STALE 判定權威、
 收尾責任歸屬等）與領域模型圖，見開發者視角的
 [`docs/architecture/internals.md`](docs/architecture/internals.md)；
@@ -443,10 +481,11 @@ flowchart TB
 | 檔案 | 內容 |
 |---|---|
 | `events.jsonl` | Envelope v1 稽核事件流（UI 所見即所錄） |
-| `gate.jsonl` | Gate（Gate 1／Gate 2／TCA 共用）的 gate_op 稽核紀錄（只允許附加寫入：gate_request／approval_record／transition） |
+| `gate.jsonl` | Gate（Gate 1／Gate 2／TCA／Gate 3 共用）的 gate_op 稽核紀錄（只允許附加寫入：gate_request／approval_record／transition） |
+| `taskruns.jsonl` | TaskRun 專用只允許附加寫入 journal（不可變快照、WSID 綁定、實作證據參照、STALE 與終態紀錄；與 `gate.jsonl` 分離） |
 | `escalation.jsonl` | 阻擋事項收件匣稽核紀錄（只允許附加寫入：escalation_item／escalation_transition） |
-| `evidence/` | evidence journal（evidence.jsonl）＋mutation／stdout／stderr 的 CAS 內容定址儲存 |
-| `audit.jsonl` | App 層稽核（啟動資訊、核可決定、登入事件） |
+| `evidence/` | evidence journal（evidence.jsonl）＋mutation／stdout／stderr 與 implementation_evidence 的 CAS 內容定址儲存 |
+| `audit.jsonl` | App 層稽核（啟動資訊 `startup`、前端就緒確認 `frontend_ready`、核可決定、登入事件） |
 | `recordings/` | wire log 與 metadata |
 | `sessions.json` | Claude resume registry（session id ↔ cwd 綁定，per-WSID） |
 | `workspace-sessions.json` | workspace session registry（WSID、provider、resume 身分、task label、view boundary、tombstone、pane 釘選；只存需長期保留的 metadata，不存執行期狀態） |
@@ -466,8 +505,8 @@ flowchart TB
 | **i18n** 繁中介面 | ✅ 已合併 | vue-i18n 語系支援，預設繁體中文並提供完整英文語系 |
 | **M3a** 計畫與測試契約完整流程 | ✅ 已合併 | 任務 DAG、Gate 2、測試契約核可（本機測試證據執行器）、阻擋事項收件匣、STALE 契約（SC3 擴及 Gate 2／TCA；同時檢視多個 session 延後至 **M3b**） |
 | **M3b** 多 session 工作區 | ✅ 已合併 | 每 provider 4 個 session slot、雙 pane 同時檢視與焦點語意（釘選與焦點跨重啟持久化）、WSID 建立交易與 tombstone 移除、single-instance guard、Codex connection-wide wire log 與跨 generation 的 session 級 segment 歸屬、per-WSID replay index 與視窗化載入。四個收尾 gate 與實機驗收 A1–A10 全綠、Task 0 live probe 重跑 GATE GO（[驗收結果](docs/spikes/m3b-results.md)；§10–§11 為最終樹矩陣重跑與實機補跑，三項後續票見 §11 末） |
-| **Pre-M4 準備** | 🔄 進行中 | M4 前的整備工作：牆鐘測試處置（B1）、最小 CI＋main ruleset 與 CI 耗時量測（B2 系列）、TaskRun／Gate 3／forge 契約與 application seams（B5／B6a／B6b）、Spec／Plan 編輯閉環與未儲存內容保護（A1a）、外部檔案變更 reload／compare／保留流程（A1b）、文件版本收尾／Go toolchain 矩陣／Wails bindings 同步驗證（A3–A5）、高風險 workspace 明確確認與測試強化（B4／B4-F1），以及 Browser E2E 基建、Gate／scenario 套件與受控 CI 整合（B3a-1／B3a-2a／B3a-2b／B3a-CI CI-1／CI-2；[`.github/workflows/b3a-e2e-ci.yml`](.github/workflows/b3a-e2e-ci.yml) 為受控、label-triggered、non-required workflow，CI-3a／CI-3b 尚未授權啟用）皆已完成並合併；B3b-CI-1 暫停中，其餘票與最新進度見 [`docs/architecture/pre-m4-readiness-backlog.md`](docs/architecture/pre-m4-readiness-backlog.md) |
-| **M4** 完整任務路徑 | 未開始 | 證據鏈、Gate 3 主控台、程式碼代管平台 adapter（SC4：單一任務全程不需切換至 app 外）。**Gate 3 的完整介面與 SC4 端到端流程尚未實作**——B5／B6 完成的是前置契約與基礎建設，不代表 M4 的垂直切片（C1a–C1c）已施工 |
+| **Pre-M4 準備** | 🔄 進行中 | M4 前的整備工作：牆鐘測試處置（B1）、最小 CI＋main ruleset 與 CI 耗時量測（B2 系列）、TaskRun／Gate 3／forge 契約與 application seams（B5／B6a／B6b）、Spec／Plan 編輯閉環與未儲存內容保護（A1a）、外部檔案變更 reload／compare／保留流程（A1b）、文件版本收尾／Go toolchain 矩陣／Wails bindings 同步驗證（A3–A5）、高風險 workspace 明確確認與測試強化（B4／B4-F1）、Browser E2E 基建／Gate 與 scenario 套件／受控 non-required CI（B3a-1／B3a-2a／B3a-2b／B3a-CI CI-1／CI-2；[`.github/workflows/b3a-e2e-ci.yml`](.github/workflows/b3a-e2e-ci.yml) 為受控 label-triggered workflow，CI-3a／CI-3b 尚未啟用）、`B3b-ready`（`ReadyAck`／`frontend_ready`）與 `B3b-RC-1`（[`docs/architecture/b3b-rc-checklist.md`](docs/architecture/b3b-rc-checklist.md)）經 PR #48 合併，以及 PR #49（`README.md` 瘦身、[`docs/testing/browser-e2e.md`](docs/testing/browser-e2e.md)、`app.go` 拆分為 14 個 `app_*.go` 與 [`docs/architecture/internals.md`](docs/architecture/internals.md)）已合併。**未完成／外部閘門**：`B3b-CI-1a` 仍於 T0 暫停、`B3b-CI-1b`／`B3b-CI-2` 未授權／受阻、`B3b-RC-2` 屬外部實體 Mac 實機檢查，App 版本發布資格維持 **`NO-GO`**，詳見 [`docs/architecture/pre-m4-readiness-backlog.md`](docs/architecture/pre-m4-readiness-backlog.md) |
+| **M4** 完整任務路徑 | 🔄 垂直切片已合併（限定範圍） | `C1a`–`C1c` 垂直切片（`TaskRun` 不可變快照與 Claude 實作綁定、`implementation_evidence`、GitHub forge PR 與 required-checks 讀取、Gate 3 UI 決議）與 `C2` SC4 authoring-to-Gate-3 獨立瀏覽器走查（[`frontend/e2e/playwright.sc4.config.ts`](frontend/e2e/playwright.sc4.config.ts)）已隨 PR #48 合併。**保留邊界**：Gate 3 不自動合併 PR；一般對話 session 不自動注入 TaskRun 上下文；目前僅支援 Claude pilot 與 GitHub forge（Codex TaskRun 與 GitLab 尚未實作）；App 正式發布資格仍受限於 `B3b-CI` 與實體 Mac `B3b-RC-2` |
 | 後續候選：ACP／多 Agent Runtime | 主線完成後再規劃 | ACP client adapter（以 OpenCode 作為第一個目標）、保留 Claude／Codex 原生 adapter、能力協商（capability negotiation）（詳見 [`docs/architecture/`](docs/architecture/sdlc-workbench-app-plan.md) §7.1；**不在近期交付範圍**） |
 
 里程碑執行計畫（m0／m1／m1.5）經外部審核後凍結於 [`docs/architecture/`](docs/architecture/)（`cd docs/architecture && shasum -a 256 -c SHA256SUMS` 可驗證；app-plan 與治理文件為 living 文件，版本見各自 header 與修訂記錄，不在凍結清單），

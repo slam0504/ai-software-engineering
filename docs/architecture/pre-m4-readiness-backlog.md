@@ -1,6 +1,8 @@
-# Pre-M4 Readiness Backlog（rev89·估點版）
+# Pre-M4 Readiness Backlog（rev90·估點版）
 
-> 版本：rev89（2026-11-11）：**回填 B3b-CI-1 在 2026-11-10～11 的進展**。分成三種狀態記錄：方案核准（proposal-014 定稿，兩層 custody）、CI-1a 授權（拆成 CI-1a／CI-1b，只授權 CI-1a）、T0 未通過且 CI-1a 暫停（基線可重複性不足，目標項在全套 2 次與同檔診斷 1 次都失敗、單項 3 次通過，原因未明）。**沒有任何實作完成，也沒有任何驗收通過。** 依據在 repo 外、由 owner 持有，SHA256 記在 B3b 條目。估點表：B3b-CI-1 拆成 CI-1a（1.3–1.7 pt）與 CI-1b（0.9–1.4 pt）兩列，原 0.6–1.0 pt 改列歷史估計；B3b 的合計從 1.7–2.9 pt 改為 3.3–5.0 pt，子票從五張變成六張。這是既有估計的算術更新，不是重新核定工時，也不是新增施工授權。B3b 的標題改為六張子票；估點表後面的 rev62 小計加註為歷史快照，數字沒有重算。未重跑任何測試。
+> 版本：rev90（2026-12-05）：**同步 PR #48（`m4-slice-convergence`）與 PR #49（`docs-and-app-split`）合併至 `origin/main`（`2308c78`）後之現況，並嚴格區分暫停／未授權／外部閘門與尚未併入 `main` 之軌道 D**。`origin/main`（`2308c78`）已完成並合併：**PR #48**（`b65c646`、`8915596`、`a4c41ab`）落地 `B3b-ready`（`ReadyAck` binding、idempotent `frontend_ready` audit、`App.vue` `refreshCliInfo()` 閘控與 `wailsjs`／mock 同步）、`B3b-RC-1`（[`b3b-rc-checklist.md`](b3b-rc-checklist.md) L3 RC 檢查清單與 fail-closed 發布政策）、`C1a`（`internal/taskrun` 獨立 journal `taskruns.jsonl`／`TaskRunPayloadV1`／repair／STALE 與 `RemoveSession` 流程、`internal/evidence` `implementation_evidence` schema v1、`internal/claude` permission schema v1 與 `plan/permissions/**`、`app_taskrun.go`）、`C1b`（`internal/forge/github.go`＋`httptest` 測試、`Gate3Deps` 接線，不含自動 merge）、`C1c`（`TaskRunWorkspace.vue`／`GateConsole.vue`／`SessionList.vue`／`types.ts` `terminal_cause`／`stateKeys.ts` `expired`／`en.ts` 與 `zh-TW.ts` i18n 對齊及完整 review 重讀反篩除）、`C2`（`planTemplates.ts` `permission_schema: 1`、`frontend/e2e/playwright.sc4.config.ts`、`frontend/e2e/sc4/sc4-authoring-to-gate3.spec.ts` 獨立 SC4 走查測試）；**PR #49**（`386889e`、`2308c78`）落地 `README.md` 瘦身並拆出 [`../testing/browser-e2e.md`](../testing/browser-e2e.md)、補上系統架構圖，並將 `app.go` 依子領域純搬移拆分為 `app.go`＋14 個 `app_*.go`（含既有 `app_taskrun.go`），同步更新 [`internals.md`](internals.md)。**維持不變之暫停／未授權／外部／候選邊界**：`B3b-CI-1a` 維持 **PAUSED at T0**（repo 外、離線、fake-only；未新增任何 repo 內 L1 腳本或 CI 變更）；`B3b-CI-1b` 與 `B3b-CI-2` 維持**未授權／受阻**；`B3b-RC-2` 維持**外部**（需實體 Mac 實機視覺檢查），依發布政策 Workbench App 目前仍不具備發布資格（`NO-GO`）；一般對話 session 維持不自動注入 TaskRun 上下文，Gate 3 不自動合併 PR，Codex TaskRun pilot 與 GitLab forge 仍未實作；未核准候選項（`關窗／退出未儲存保護`、`B3a CI-3(a)/(b)`、`App 冷啟動後歷史／session 狀態恢復驗證`）維持**候選／未授權／遞延**。**軌道 D 分離邊界**：於 `origin/main`（`2308c78`）基準上，軌道 D 所有項目（`D1`、`D2a`、`D2b`、`D3`、`D4`、`D5`、`D6a`、`D6b`、`D7a`、`D7b`）**均尚未併入 `main`**，且 `D2b`／`D6b`／`D7b` 與各項 Owner 裁決閘門維持未授權／待決。估點表補齊 `B5`／`B6a`／`B6b` 的「已完成」標記（對齊第 102 行）並於 `B3b-ready`／`B3b-RC-1`／`C1a`／`C1b`／`C1c`／`C2` 標註 PR #48 已合併狀態；點數、歷史小計與 `rev1`–`rev89` 歷史紀錄均不變。
+
+> 前版：rev89（2026-11-11）：**回填 B3b-CI-1 在 2026-11-10～11 的進展**。分成三種狀態記錄：方案核准（proposal-014 定稿，兩層 custody）、CI-1a 授權（拆成 CI-1a／CI-1b，只授權 CI-1a）、T0 未通過且 CI-1a 暫停（基線可重複性不足，目標項在全套 2 次與同檔診斷 1 次都失敗、單項 3 次通過，原因未明）。**沒有任何實作完成，也沒有任何驗收通過。** 依據在 repo 外、由 owner 持有，SHA256 記在 B3b 條目。估點表：B3b-CI-1 拆成 CI-1a（1.3–1.7 pt）與 CI-1b（0.9–1.4 pt）兩列，原 0.6–1.0 pt 改列歷史估計；B3b 的合計從 1.7–2.9 pt 改為 3.3–5.0 pt，子票從五張變成六張。這是既有估計的算術更新，不是重新核定工時，也不是新增施工授權。B3b 的標題改為六張子票；估點表後面的 rev62 小計加註為歷史快照，數字沒有重算。未重跑任何測試。
 
 > 前版：rev88（2026-11-11）：**新增外部設計參考的連結**。新增 [`external-references.md`](external-references.md)（Grounder 規劃書 v1.0 與 review-bridge `50185a2` 的固定版本、可借用的機制、限制與對應票號；Grounder 全文沒有收錄）與 [`../collaboration/mailroom-templates.md`](../collaboration/mailroom-templates.md)（mailroom 交付信與審查信範本，限本專案試用）。C1、D1、D4、D5 各加一行「設計參考」連到對照文件的段落。這些都只是設計時的參考，不改變任何票的驗收條件、已凍結的契約或點數；未重跑任何測試。
 
@@ -340,6 +342,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
      - 基線的可重複性不足，T0 的驗收條件不放寬；也不核准「之後同一個 timeout 就不算回歸」。
      - 下一步：先安排可以控制的驗證時段或環境，重新建立 T0 基線，通過之後才進 T1；O6 的調查範圍之後再決定。
   - **不變的部分**：B3b-CI-2 仍然因為缺少可驗收的 L1 實作而受阻；發布門檻與「目前不具備 Workbench App 版本發布資格」的結論不變；B3b-ready、B3b-RC-1、B3b-RC-2 的狀態不變。
+  - **L2／L3 已合併進度（rev90）**：`B3b-ready`（`ReadyAck` binding、idempotent `frontend_ready` audit、`App.vue` 閘控）與 `B3b-RC-1`（[`b3b-rc-checklist.md`](b3b-rc-checklist.md)）已由 PR #48（`b65c646`）合併至 `origin/main`；L1（`B3b-CI-1a` PAUSED at T0、`B3b-CI-1b`／`B3b-CI-2` 未授權／受阻）與 L3 實機驗收（`B3b-RC-2` 外部）均維持不變，發布門檻仍為 **`NO-GO`**。
   - **repo 外的依據（owner 持有；備份狀況未確認）**：
     - 交接檔 `HANDOFF-2026-11-11.md`：SHA256 `7b011b5664d09cfc12c88dcd822987ad6a88bd371bc6ccbf6770c10d366cc0fe`
     - `DECISION.md`（含補充決策 6～9，以及 2026-11-11 追加並更正過一次的發話者與採納註記）：SHA256 `104ca3c65a5298153ce98b9f67ea495665284e51ea50ce11bf398175568aaf74`。先前的版本都保留：追加註記之前是 `f29d817ce5be87b518b91c0978a02fb0743e2424f45f798bb9a6a4030554a10a`；第一次追加之後、更正之前是 `cd5f49a1bce3da30544f936a93d0c17aebcf78722091bacf6bb86610363f314e`
@@ -405,6 +408,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 - **建議模組**：依 B5／B6 產出的 application service、forge adapter（GitHub）、frontend Gate 3 檢視。
 - **依賴／裁決**：依賴 **B1、B2、B3a、B3b、B4、B5、B6a、B6b**（rev3 明列；rev6 依拆票改 B6→B6a＋B6b）；完整 SC4 驗收由 **C2** 承載（rev3 新增，不再是「完成後另開」）；forge 裁決已定（#4）；**pilot provider 已裁決（owner 2026-08-27）：Claude**——現有實機證據已跑過 Bash 核可並實際寫檔，per-WSID 子行程是較自然的 TaskRun ownership 邊界；Codex 的共用 app-server generation 會為第一條垂直切片多帶一層共享生命週期複雜度。
 - **設計參考（rev88）**：[`external-references.md`](external-references.md) §2.4（事實來源與接受依據、歷史追溯）、§3.3（變更紀錄）、§3.5（授權紀錄規則）。只是設計時的參考；沿用 B5／B6 已凍結的契約，新增 schema 或判定語意須另列契約變更。
+- **狀態（rev90）**：**垂直切片已合併至 `origin/main`（PR #48 `8915596`，pilot 限定範圍）**——`C1a`（`internal/taskrun` 獨立 journal `taskruns.jsonl`、`TaskRunPayloadV1`、repair／STALE／`RemoveSession`、`internal/evidence/impl_evidence.go`、`internal/claude/permissions.go`、`app_taskrun.go`）、`C1b`（`internal/forge/github.go`、`Gate3Deps` 接線，不含自動 merge）與 `C1c`（`TaskRunWorkspace.vue`、`GateConsole.vue`、`SessionList.vue`、bindings／i18n）已合併，並於 PR #49（`2308c78`）維持 `app_taskrun.go` 接線完好。保留邊界：pilot 僅限 Claude＋GitHub；一般對話 session 不自動注入 TaskRun 上下文；Gate 3 不自動合併 PR；Codex TaskRun 與 GitLab forge 尚未實作。
 
 ### C2 SC4 authoring-to-Gate-3 端到端驗收
 
@@ -413,10 +417,13 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 - **驗收條件**：在 app 內建立／手動編輯 spec → Gate 1 核可 → plan 編輯 → Gate 2 核可（含 risk 決議）→ TCA → C1 的 implementation-to-Gate-3 全鏈——單一連續走查完成、全程不離開 app，各步驟以既有 gate 證據慣例留痕。
 - **建議模組**：無新模組（驗收性質票，串接 A1＋C1 產出）。
 - **依賴／裁決**：依賴 **A1＋C1**；無新裁決。
+- **狀態（rev90）**：**獨立 SC4 走查測試已合併至 `origin/main`（PR #48 `a4c41ab`）**——已落地 `planTemplates.ts` `permission_schema: 1`、[`frontend/e2e/playwright.sc4.config.ts`](../../frontend/e2e/playwright.sc4.config.ts) 與 `frontend/e2e/sc4/sc4-authoring-to-gate3.spec.ts`（與預設 E2E suite 隔離）；App 正式發布資格仍受限於 `B3b-CI` 與實體 Mac `B3b-RC-2`。
 
 ---
 
 ## 軌道 D：M4.5／長期治理
+
+> **現況邊界（rev90）**：於 `origin/main`（`2308c78`）基準上，軌道 D 所有項目（`D1`–`D7b`）**均尚未併入 `main`**；`D2b`、`D6b`、`D7b` 與各項 Owner 裁決閘門維持未授權／待決。
 
 ### D1 DomainSpec production 採用評估（M4.5）
 
@@ -585,18 +592,18 @@ rev1／rev2 誤將此系列列為 pending——實際工作**均已於外部審�
 | B3b-CI-1a（rev89 新列；**已授權，但 T0 未通過、暫停**） | custody 模組、rundir、期限、外部 signal、讀取路徑、靜態檢查與單元層驗證；限 repo 外、離線、fake-only | 1.3–1.7（低信心） | 13–17 hr；不含等待審查的時間；T0 通過之後才能開始 T1 |
 | B3b-CI-1b（rev89 新列；**未授權**） | driver 整合、K2、移除 supervise、整合測試、預設值重新量測、正式 run、整體 mutation | 0.9–1.4（低信心） | 9–14 hr；依賴 CI-1a；需要另外授權 |
 | B3b-CI-2 | L1 實跑與 CI 發布（`push` 至 `main` 時執行、首輪證據；non-required、非 pre-merge；發布只在 current main SHA 的 L1 已完成且 success 時允許，缺席、未完成或非 success 一律阻擋） | 0.2–0.4 | 2–4 hr；runner 等候不計工時；native 執行需另外授權 |
-| B3b-ready | L2 前端與 binding 就緒訊號（產品票） | 0.6–1.0 | 6–10 hr；含 binding 分類守門、exactly-once、wailsjs 重新產生、App.vue 與 mock、CLIInfo sequencing、audit lifecycle |
-| B3b-RC-1 | L3 檢查清單與 release 政策 | 0.2–0.3 | 2–3 hr |
+| B3b-ready（**已合併，PR #48 `b65c646`，rev90**） | L2 前端與 binding 就緒訊號（產品票） | 0.6–1.0 | 6–10 hr；含 binding 分類守門、exactly-once、wailsjs 重新產生、App.vue 與 mock、CLIInfo sequencing、audit lifecycle |
+| B3b-RC-1（**已合併，PR #48 `b65c646`，rev90**） | L3 檢查清單與 release 政策 | 0.2–0.3 | 2–3 hr |
 | B3b-RC-2 | 首次 RC 實機執行與證據封存 | 0.1–0.2 | 1–2 hr；排機與等待不計工時 |
 | B4（**已完成，rev85**） | Workspace 確認閘＋高風險警示＋fallback 測試 | 0.6 | —；點數不改，與實際工程量的差異屬估點檢討 |
 | B4-F1（**已完成，rev87**） | B4 確認閘測試強化四項（最終整體審查的 follow-up） | 0.1 | 約 0.5–1 hr；B4 合併後進行，不改 production |
-| B5 | TaskRun／Gate 3／forge 契約 spec（authoring＋gate 修訂輪工作量） | 1.2 | design gate 往返等候不計工時；(6c)(6d)(6e) owner 決議於 gate 中取得 |
-| B6a | gate 單一寫入者＋Gate 3 policy／manifest seams（rev6 拆） | 1.45 | B6 plan rev3 bottom-up 重估（原 1.4 pt 前提破壞作廢）；plan Task 1-6b＋10a |
-| B6b | 綁定持久化＋freeze latch seams（rev6 拆） | 0.6 | 同上；plan Task 7-9＋10b；B6a→B6b 為建議順序非相依 |
-| C1a | TaskRun snapshot（domain＋持久化）＋Claude session 自動綁定注入 | 1.2 | pilot=Claude（已裁決）；沿 per-WSID ownership 既有機制 |
-| C1b | GitHub forge adapter：PR 建立＋required-check 讀取 | 0.8 | 唯讀＋建立 PR 的最小 API 面；不含 merge queue |
-| C1c | Gate 3 決議面（UI＋決議＋evidence 顯示）＋切片串接走查 | 1.2 | 沿既有 gate UI 慣例 |
-| C2 | SC4 authoring-to-Gate-3 端到端驗收走查 | 0.3 | 驗收性質；依賴 A1a／A1b／C1a-c 全部完成 |
+| B5（**已完成**） | TaskRun／Gate 3／forge 契約 spec（authoring＋gate 修訂輪工作量） | 1.2 | design gate 往返等候不計工時；(6c)(6d)(6e) owner 決議於 gate 中取得 |
+| B6a（**已完成**） | gate 單一寫入者＋Gate 3 policy／manifest seams（rev6 拆） | 1.45 | B6 plan rev3 bottom-up 重估（原 1.4 pt 前提破壞作廢）；plan Task 1-6b＋10a |
+| B6b（**已完成**） | 綁定持久化＋freeze latch seams（rev6 拆） | 0.6 | 同上；plan Task 7-9＋10b；B6a→B6b 為建議順序非相依 |
+| C1a（**已合併，PR #48 `8915596`，rev90**） | TaskRun snapshot（domain＋持久化）＋Claude session 自動綁定注入 | 1.2 | pilot=Claude（已裁決）；沿 per-WSID ownership 既有機制 |
+| C1b（**已合併，PR #48 `8915596`，rev90**） | GitHub forge adapter：PR 建立＋required-check 讀取 | 0.8 | 唯讀＋建立 PR 的最小 API 面；不含 merge queue |
+| C1c（**已合併，PR #48 `8915596`，rev90**） | Gate 3 決議面（UI＋決議＋evidence 顯示）＋切片串接走查 | 1.2 | 沿既有 gate UI 慣例 |
+| C2（**已合併，PR #48 `a4c41ab`，rev90**） | SC4 authoring-to-Gate-3 端到端驗收走查 | 0.3 | 驗收性質；依賴 A1a／A1b／C1a-c 全部完成 |
 
 **⚠️ rev89 註記：下面這段小計是 rev62 的歷史快照**，內容混合了估算與已投入的紀錄。它**未按 rev89 重算，不代表目前總工程量**。其中 B3b 當初如何計入，本次沒有確認，所以沒有把 rev89 的 B3b 差額加進去；下面的數字保留原樣。
 
@@ -684,6 +691,7 @@ rev1／rev2 誤將此系列列為 pending——實際工作**均已於外部審�
 ---
 
 ## 修訂記錄
+- rev90（2026-12-05）：同步 PR #48（`b65c646` `B3b-ready`／`B3b-RC-1`、`8915596` `C1a`–`C1c`、`a4c41ab` `C2`）與 PR #49（`386889e` `README` 瘦身＋`docs/testing/browser-e2e.md`、`2308c78` `app.go` 拆分為 14 個 `app_*.go`＋`internals.md`）合併至 `origin/main`（`2308c78`）後之現況；補齊估點表 `B5`／`B6a`／`B6b`「已完成」與 `B3b-ready`／`B3b-RC-1`／`C1a`–`C1c`／`C2`「已合併」標記；維持 `B3b-CI-1a`（PAUSED at T0）、`B3b-CI-1b`／`B3b-CI-2`（未授權／受阻）與 `B3b-RC-2`（外部）不變；明載軌道 D（`D1`–`D7b`）於 `origin/main`（`2308c78`）尚未併入 `main`；點數、歷史小計與 `rev1`–`rev89` 原文不變。
 - rev89（2026-11-11）：回填 B3b-CI-1 的進展——方案核准、CI-1a 授權、T0 未通過且暫停，三種狀態分開記錄；沒有實作完成。估點表把 B3b-CI-1 拆成 CI-1a／CI-1b 兩列，B3b 合計改為 3.3–5.0 pt（算術更新）。
 - rev88（2026-11-11）：新增外部參考對照文件與 mailroom 範本；C1、D1、D4、D5 各加一行設計參考連結。不改驗收條件、契約或點數。
 - rev87（2026-11-09）：B4-F1 關票。PR #41 併入 main `dee1a16`（只改 4 個測試檔）；PR 與 main CI 四項皆通過；三項 mutation 紅在目標斷言。三條逾時記為原因未明的觀察。點數不變。
