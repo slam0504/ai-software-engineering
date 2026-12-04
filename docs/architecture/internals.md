@@ -14,8 +14,37 @@ frontend/                Vue 3 + TS + Pinia（Wails webview）
   src/i18n/                vue-i18n：locale（zh-TW／en）、狀態 key 映射、非元件 t() 入口
   src/components/          ChatPanel／Timeline／StatusBar／FileTree／PreviewPane／
                            SettingsBar／ApprovalDialog／GateConsole／SpecWorkspace／DiagramPane
-app.go                   輕量接線層：workspace／CLI 解析、Wails 事件出口、provider 接線、
-                         Spec／Gate／SpecAssist 綁定、spec/ 遞迴監看器
+app.go                   核心結構與共用 helpers：App struct、NewApp、交易閘（beginTxn／endTxn）、
+                         UI 事件出口（emit）、workspace／CLI／node 解析、audit 寫入生命週期、
+                         CLIInfo、ReadyAck 與 workspace 確認綁定
+app_lifecycle.go         啟動與收尾生命週期：startupState、appPhase、stateLease、startup／
+                         openStateWriters／migrateLegacyState、凍結順序 shutdown／forcedShutdown
+app_sessions.go          workspace session 交易與綁定：CreateSession／ListSessions／PaneLayout、
+                         StartSession／SendMessage／EndSession／RemoveSession／TerminateSession／NewSession
+app_session_restore.go   啟動期 session 還原與遷移：registry 載入、legacy restore.json／transcript
+                         遷移、dormant slot 還原、incomplete turn 修復與 RestoreViews
+app_workspace_files.go   workspace／spec 檔案與監看器：ListWorkspace／ReadWorkspaceFile、
+                         SpecList／SpecRead／SpecWrite／SpecCommit、ReadDiagram、spec/ 與 plan/ 遞迴監看器
+app_gate.go              Gate 1 與 Gate 決議綁定：gateEmitter、ensureGate、SubmitForApproval、
+                         GateList／GateDecisionContext／GateDecide
+app_plan.go              Plan workspace 與 Gate 2 送核：plan/ 讀寫與 commit、analysis_base bump、
+                         git／plan／evidence／gate adapter 與 SubmitPlanForApproval
+app_evidence.go          Test Contract 證據執行與 TCA 送核：RegisterMutation、RunEvidence、
+                         EvidenceGet、ValidateTestCommit、EvidenceCommitCandidates、SubmitTestContract
+app_escalation.go        阻擋事項收件匣綁定：ensureEscalation、reconcileLocked、證據／planner
+                         系統升級接線與 EscalationList／Create／Ack／Resolve
+app_assist.go            隔離 one-shot 草擬／探索：SpecAssist、PlanAssist、preflight 與
+                         shutdown assist 回收
+app_approvals.go         雙 provider 共用核可流：pendingApproval 登錄、ResolveApproval、
+                         freezeImplementationSession 與 pumpApprovals
+app_claude.go            Claude CLI 啟動與收尾接線：allocateClaudeResources、startClaude／
+                         startClaudeWithOptions、claudeTeardown
+app_codex.go             Codex app-server 接線與錄流：ensureAppServer、wire log generation／
+                         segment／latch／復原、Codex dispatcher 與 frame-level WSID 歸屬、startCodex
+app_auth.go              官方登入綁定：AuthStatus、StartLogin、CancelLogin、Logout
+app_taskrun.go           TaskRun 與 Gate 3 接線：StartTaskRunSession／ResumeTaskRunSession／ListTaskRuns／
+                         RunImplementationEvidence、GitHub Forge PR 與 Gate 3 送核／重驗（EnsureTaskRunPullRequest／
+                         GetGate3Preview／SubmitGate3）
 internal/
   contract/              Envelope v1（凍結契約）：ULID、Wrap、state reducer、workspace event lane
   appcore/               可測試的核心邏輯：Manager（單一序列化 emit 入口）、submission coordinator、
@@ -90,7 +119,7 @@ internal/
 flowchart TB
   subgraph app["sdlc-workbench.app"]
     ui["Webview（Vue 3 + Pinia）<br/>Presentation context"]
-    host["Go host（app.go）<br/>輕量接線層"]
+    host["Go host（app.go ／ app_*.go）<br/>輕量接線層"]
     core["appcore<br/>【Session Orchestration context】<br/>Manager（多 slot）／ coordinator ／ lease"]
     contract["contract<br/>【Shared Kernel】Envelope v1 ／ reducer"]
     ca["claude adapter<br/>【ACL】stream-json → Event"]
