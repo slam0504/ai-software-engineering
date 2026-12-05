@@ -130,6 +130,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
       - run: (cd schemas/codex && shasum -a 256 -c SHA256SUMS)
       - run: (cd docs/architecture && shasum -a 256 -c SHA256SUMS)
       - name: git diff --check (by event; Actions values passed via env)
@@ -155,3 +158,9 @@ jobs:
               echo "manual dispatch: no PR base; checking HEAD commit diff against its parent (whole tree only for a root commit)"; git diff-tree -r --check --root "$SHA" ;;
             *) echo "unsupported event: $EVENT_NAME"; exit 1 ;;
           esac
+      - name: bdd traceability selftest
+        run: node .github/scripts/check-bdd-trace.selftest.mjs
+      - name: bdd traceability check
+        run: node .github/scripts/check-bdd-trace.mjs
+      - name: d6a observation schema validator selftest
+        run: node .github/scripts/validate-d6a-observation.selftest.mjs
