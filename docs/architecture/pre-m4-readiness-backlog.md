@@ -1,6 +1,8 @@
-# Pre-M4 Readiness Backlog（rev90·估點版）
+# Pre-M4 Readiness Backlog（rev91·估點版）
 
-> 版本：rev90（2026-12-05）：**同步 PR #48（`m4-slice-convergence`）與 PR #49（`docs-and-app-split`）合併至 `origin/main`（`2308c78`）後之現況，並嚴格區分暫停／未授權／外部閘門與尚未併入 `main` 之軌道 D**。`origin/main`（`2308c78`）已完成並合併：**PR #48**（`b65c646`、`8915596`、`a4c41ab`）落地 `B3b-ready`（`ReadyAck` binding、idempotent `frontend_ready` audit、`App.vue` `refreshCliInfo()` 閘控與 `wailsjs`／mock 同步）、`B3b-RC-1`（[`b3b-rc-checklist.md`](b3b-rc-checklist.md) L3 RC 檢查清單與 fail-closed 發布政策）、`C1a`（`internal/taskrun` 獨立 journal `taskruns.jsonl`／`TaskRunPayloadV1`／repair／STALE 與 `RemoveSession` 流程、`internal/evidence` `implementation_evidence` schema v1、`internal/claude` permission schema v1 與 `plan/permissions/**`、`app_taskrun.go`）、`C1b`（`internal/forge/github.go`＋`httptest` 測試、`Gate3Deps` 接線，不含自動 merge）、`C1c`（`TaskRunWorkspace.vue`／`GateConsole.vue`／`SessionList.vue`／`types.ts` `terminal_cause`／`stateKeys.ts` `expired`／`en.ts` 與 `zh-TW.ts` i18n 對齊及完整 review 重讀反篩除）、`C2`（`planTemplates.ts` `permission_schema: 1`、`frontend/e2e/playwright.sc4.config.ts`、`frontend/e2e/sc4/sc4-authoring-to-gate3.spec.ts` 獨立 SC4 走查測試）；**PR #49**（`386889e`、`2308c78`）落地 `README.md` 瘦身並拆出 [`../testing/browser-e2e.md`](../testing/browser-e2e.md)、補上系統架構圖，並將 `app.go` 依子領域純搬移拆分為 `app.go`＋14 個 `app_*.go`（含既有 `app_taskrun.go`），同步更新 [`internals.md`](internals.md)。**維持不變之暫停／未授權／外部／候選邊界**：`B3b-CI-1a` 維持 **PAUSED at T0**（repo 外、離線、fake-only；未新增任何 repo 內 L1 腳本或 CI 變更）；`B3b-CI-1b` 與 `B3b-CI-2` 維持**未授權／受阻**；`B3b-RC-2` 維持**外部**（需實體 Mac 實機視覺檢查），依發布政策 Workbench App 目前仍不具備發布資格（`NO-GO`）；一般對話 session 維持不自動注入 TaskRun 上下文，Gate 3 不自動合併 PR，Codex TaskRun pilot 與 GitLab forge 仍未實作；未核准候選項（`關窗／退出未儲存保護`、`B3a CI-3(a)/(b)`、`App 冷啟動後歷史／session 狀態恢復驗證`）維持**候選／未授權／遞延**。**軌道 D 分離邊界**：於 `origin/main`（`2308c78`）基準上，軌道 D 所有項目（`D1`、`D2a`、`D2b`、`D3`、`D4`、`D5`、`D6a`、`D6b`、`D7a`、`D7b`）**均尚未併入 `main`**，且 `D2b`／`D6b`／`D7b` 與各項 Owner 裁決閘門維持未授權／待決。估點表補齊 `B5`／`B6a`／`B6b` 的「已完成」標記（對齊第 102 行）並於 `B3b-ready`／`B3b-RC-1`／`C1a`／`C1b`／`C1c`／`C2` 標註 PR #48 已合併狀態；點數、歷史小計與 `rev1`–`rev89` 歷史紀錄均不變。
+> 版本：rev91（2026-12-06）：**同步軌道 D Wave 1（PR #50 合併至 `main` `a48e5dd`）與 Wave 2（`feat/wave2-track-d` 落地 `D3`／`D2a`／`D4`，待 PR 合併進 `main`）之實際狀態**。**Wave 1（已於 PR #50 合併至 `main` `a48e5dd`）**：落地 `D1` M4.5 前置項（`internal/domainspec/step_rank_check.go`、`internal/domainspec/a9_fixture_test.go`、[`domainspec-m45-preconditions.md`](domainspec-m45-preconditions.md)，維持 shadow／explain-only，M4.5 實作仍須待 M4 完成與 owner 放行）、`D5` BDD scenario metadata 自動追蹤（`internal/bddtrace/`、`.github/scripts/check-bdd-trace.mjs`，覆蓋 71/71 active scenarios、162 test mappings，並已掛入 `.github/workflows/ci.yml` `checksums` job）、`D6a` 探索式測試流程契約（[`d6a-exploratory-workflow-contract.md`](d6a-exploratory-workflow-contract.md)、`schemas/exploratory-observation.schema.json`、`.github/scripts/validate-d6a-observation.mjs`，selftest 已掛入 CI `checksums` job）與 `D7a` Gherkin runner spike 評估（[`gherkin-runner-spike.md`](gherkin-runner-spike.md)，結論無單一跨層合格候選、不硬選亦不取代 `D5`）。**Wave 2（已落地於 `feat/wave2-track-d`，待 PR 合併進 `main`；尚未併入 `main`）**：落地 `D3` TCA runner 信任邊界拒絕（`app_gate.go`、`internal/gatepolicy/tca.go`、`internal/evidence/runner.go`、fail-closed `ReconcileBindings`、反斜線與 symlink escape 防護）與 [`tca-sandbox-scope-proposal.md`](tca-sandbox-scope-proposal.md)、`D2a` 無金鑰 SHA-256 雜湊鏈（`internal/audit/chain.go`、`app.go`、`app_lifecycle.go`、`app_taskrun.go`、前端 `VerifyAuditLog` binding、[`d2a-audit-tamper-evident-boundaries.md`](d2a-audit-tamper-evident-boundaries.md)）與 `D4` 資源 admission control（`internal/appcore/admission.go`、`app_admission.go`、`app_sessions.go`、`app_session_restore.go`、`app_evidence.go`、`app_taskrun.go`、前端 `AdmissionStatus` binding、[`d4-admission-control.md`](d4-admission-control.md)：每 provider session 上限、兩階段 idle parking／suspend 與多代殘留清理確認、CPU／RSS 警示、完整 context 與三條 log 路徑寫入前有界上限並保留 terminal `state_change` 收尾、evidence runner 併行上限）。**維持不變之暫停／未授權／外部／Owner 裁決閘門**：`B3b-CI-1a`（PAUSED at T0）、`B3b-CI-1b`／`B3b-CI-2`（未授權／受阻）、`B3b-RC-2`（外部，`NO-GO`）、一般對話不自動注入 TaskRun、Gate 3 不自動合併 PR、Codex TaskRun pilot 與 GitLab forge 未實作、候選項目遞延均維持不變；軌道 D 內之 `D1` M4.5 實作與 scope／cost／採用 GO/NO-GO 裁決、`D2a` 宣稱邊界檢核表確認與 `D2b` 外部簽章／checkpoint／資料治理政策（未授權）、`D3` sandbox 提案立項與退出條件裁決、`D4` 正式上限數值裁決、`D6a` 探索範圍界線裁決、`D6b` 執行授權閘（未授權）與 `D7b`（暫停，依賴 `D6b` 與 owner 裁決）均維持未授權／待決。點數、歷史小計與 `rev1`–`rev90` 歷史紀錄均不變。
+
+> 前版：rev90（2026-12-05）：**同步 PR #48（`m4-slice-convergence`）與 PR #49（`docs-and-app-split`）合併至 `origin/main`（`2308c78`）後之現況，並嚴格區分暫停／未授權／外部閘門與尚未併入 `main` 之軌道 D**。`origin/main`（`2308c78`）已完成並合併：**PR #48**（`b65c646`、`8915596`、`a4c41ab`）落地 `B3b-ready`（`ReadyAck` binding、idempotent `frontend_ready` audit、`App.vue` `refreshCliInfo()` 閘控與 `wailsjs`／mock 同步）、`B3b-RC-1`（[`b3b-rc-checklist.md`](b3b-rc-checklist.md) L3 RC 檢查清單與 fail-closed 發布政策）、`C1a`（`internal/taskrun` 獨立 journal `taskruns.jsonl`／`TaskRunPayloadV1`／repair／STALE 與 `RemoveSession` 流程、`internal/evidence` `implementation_evidence` schema v1、`internal/claude` permission schema v1 與 `plan/permissions/**`、`app_taskrun.go`）、`C1b`（`internal/forge/github.go`＋`httptest` 測試、`Gate3Deps` 接線，不含自動 merge）、`C1c`（`TaskRunWorkspace.vue`／`GateConsole.vue`／`SessionList.vue`／`types.ts` `terminal_cause`／`stateKeys.ts` `expired`／`en.ts` 與 `zh-TW.ts` i18n 對齊及完整 review 重讀反篩除）、`C2`（`planTemplates.ts` `permission_schema: 1`、`frontend/e2e/playwright.sc4.config.ts`、`frontend/e2e/sc4/sc4-authoring-to-gate3.spec.ts` 獨立 SC4 走查測試）；**PR #49**（`386889e`、`2308c78`）落地 `README.md` 瘦身並拆出 [`../testing/browser-e2e.md`](../testing/browser-e2e.md)、補上系統架構圖，並將 `app.go` 依子領域純搬移拆分為 `app.go`＋14 個 `app_*.go`（含既有 `app_taskrun.go`），同步更新 [`internals.md`](internals.md)。**維持不變之暫停／未授權／外部／候選邊界**：`B3b-CI-1a` 維持 **PAUSED at T0**（repo 外、離線、fake-only；未新增任何 repo 內 L1 腳本或 CI 變更）；`B3b-CI-1b` 與 `B3b-CI-2` 維持**未授權／受阻**；`B3b-RC-2` 維持**外部**（需實體 Mac 實機視覺檢查），依發布政策 Workbench App 目前仍不具備發布資格（`NO-GO`）；一般對話 session 維持不自動注入 TaskRun 上下文，Gate 3 不自動合併 PR，Codex TaskRun pilot 與 GitLab forge 仍未實作；未核准候選項（`關窗／退出未儲存保護`、`B3a CI-3(a)/(b)`、`App 冷啟動後歷史／session 狀態恢復驗證`）維持**候選／未授權／遞延**。**軌道 D 分離邊界**：於 `origin/main`（`2308c78`）基準上，軌道 D 所有項目（`D1`、`D2a`、`D2b`、`D3`、`D4`、`D5`、`D6a`、`D6b`、`D7a`、`D7b`）**均尚未併入 `main`**，且 `D2b`／`D6b`／`D7b` 與各項 Owner 裁決閘門維持未授權／待決。估點表補齊 `B5`／`B6a`／`B6b` 的「已完成」標記（對齊第 102 行）並於 `B3b-ready`／`B3b-RC-1`／`C1a`／`C1b`／`C1c`／`C2` 標註 PR #48 已合併狀態；點數、歷史小計與 `rev1`–`rev89` 歷史紀錄均不變。
 
 > 前版：rev89（2026-11-11）：**回填 B3b-CI-1 在 2026-11-10～11 的進展**。分成三種狀態記錄：方案核准（proposal-014 定稿，兩層 custody）、CI-1a 授權（拆成 CI-1a／CI-1b，只授權 CI-1a）、T0 未通過且 CI-1a 暫停（基線可重複性不足，目標項在全套 2 次與同檔診斷 1 次都失敗、單項 3 次通過，原因未明）。**沒有任何實作完成，也沒有任何驗收通過。** 依據在 repo 外、由 owner 持有，SHA256 記在 B3b 條目。估點表：B3b-CI-1 拆成 CI-1a（1.3–1.7 pt）與 CI-1b（0.9–1.4 pt）兩列，原 0.6–1.0 pt 改列歷史估計；B3b 的合計從 1.7–2.9 pt 改為 3.3–5.0 pt，子票從五張變成六張。這是既有估計的算術更新，不是重新核定工時，也不是新增施工授權。B3b 的標題改為六張子票；估點表後面的 rev62 小計加註為歷史快照，數字沒有重算。未重跑任何測試。
 
@@ -423,7 +425,10 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 
 ## 軌道 D：M4.5／長期治理
 
-> **現況邊界（rev90）**：於 `origin/main`（`2308c78`）基準上，軌道 D 所有項目（`D1`–`D7b`）**均尚未併入 `main`**；`D2b`、`D6b`、`D7b` 與各項 Owner 裁決閘門維持未授權／待決。
+> **現況邊界（rev91）**：
+> - **Wave 1 已合併至 `main`（PR #50，`a48e5dd`）**：`D1` M4.5 前置項、`D5`、`D6a`、`D7a`。
+> - **Wave 2 已落地於 `feat/wave2-track-d`，待 PR 合併進 `main`（尚未併入 `main`）**：`D3`、`D2a`、`D4`。
+> - **維持未授權／暫停／Owner 裁決閘門**：`D1` M4.5 實作（須待 M4 完成與 owner 放行）與 scope／cost／採用 GO/NO-GO 裁決、`D2a` 宣稱邊界檢核表確認、`D2b` 外部簽章／checkpoint／資料治理政策（未授權）、`D3` sandbox 提案立項與退出條件裁決、`D4` 正式上限數值裁決、`D6a` 探索範圍與界線裁決、`D6b` 執行授權閘（未授權）與 `D7b`（暫停，依賴 `D6b` 與 owner 裁決）。
 
 ### D1 DomainSpec production 採用評估（M4.5）
 
@@ -432,24 +437,28 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 - **驗收條件**：M4.5 立項時逐項處理上列五項；正式採用與否為獨立 GO／NO-GO。
 - **依賴／裁決**：scope 擴充與 cost 策略需 owner 裁決；其餘工程項。
 - **設計參考（rev88）**：[`external-references.md`](external-references.md) §2.1–§2.3、§2.5（發布生命週期、判定順序漂移偵測、驗收案例、維護成本估算、語意差異）。只是設計時的參考；上列五項採用前提不變。
+- **狀態（rev91）**：**前置項已於 Wave 1（PR #50）合併至 `main`（`a48e5dd`）；M4.5 實作仍須待 M4 完成與 owner 放行**——已落地自動化 `step_rank` precedence 交叉檢查（`internal/domainspec/step_rank_check.go`）、A9 穩定 fixture（`internal/domainspec/a9_fixture_test.go`）及 Host I/O → `Facts` 邊界設計（[`domainspec-m45-preconditions.md`](domainspec-m45-preconditions.md)，維持 shadow／explain-only 與零 `internal/*` 匯入邊界）；**Owner 閘門（維持未裁決）**：M4.5 實作放行、`spec/rules/**` scope 擴充、`CostEstimate.Max` 與 static cost limit 簽核、正式採用 GO／NO-GO。
 
 ### D2a Audit tamper-evident 機制
 
 - **背景**：append-only 是應用程式寫入規約，app 外仍可編輯 JSONL——現況可稱「可追溯、可重建」，不可稱「不可竄改」。（rev2：原 D2 依「混合性質必拆」拆為 D2a 技術機制／D2b 資料政策。）
 - **驗收條件**：評估並落地 event hash chain／checkpoint signing／evidence manifest 中適合個人定位（#1）的最小集；明文記錄「不可竄改」宣稱的邊界。
 - **依賴／裁決**：技術選型可工程判斷；宣稱邊界需 owner 確認。
+- **狀態（rev91）**：**工程機制與邊界文件已落地於 `feat/wave2-track-d`（待 PR 合併進 `main`）；宣稱邊界檢核表仍待 owner 裁決**——已於 `internal/audit/chain.go`、`app.go`、`app_lifecycle.go`、`app_taskrun.go` 與前端 `VerifyAuditLog` binding 落地無金鑰 SHA-256 逐行雜湊鏈（含 legacy 前綴相容、啟動 fail-closed 驗證、寫入／Sync 失敗 rollback 與可選 `Checkpoint` manifest），並於 [`d2a-audit-tamper-evident-boundaries.md`](d2a-audit-tamper-evident-boundaries.md) 明文列出保護與不宣稱邊界；**Owner 閘門（維持未授權／待裁決）**：§4 宣稱邊界檢核表確認與 `D2b` 外部簽章／checkpoint／資料治理政策。
 
 ### D2b Audit／wire log／prompt 保存與刪除政策
 
 - **背景**：保存年限、可能含 token／路徑／商業資料的遮蔽、匯出與刪除目前皆無政策；quarantine 檔無 retention policy（架構文件自承）。
 - **驗收條件**：定義並落地保存年限、遮蔽規則、匯出與刪除流程、quarantine retention。
 - **依賴／裁決**：政策內容需 owner 裁決。
+- **狀態（rev91）**：**Owner-Gated／維持未授權、未實作**——保存年限、遮蔽規則、匯出與刪除流程、quarantine retention 及 `D2a` 未涵蓋之外部簽章／checkpoint 治理政策仍維持空白待決，須待 owner 裁決政策內容後方得立項實作。
 
 ### D3 TCA runner sandbox scope
 
 - **背景**：近期信任邊界已裁定為本人、本機、自有 repo（#7）；外部不受信任程式需真正的 container／VM 隔離與網路、credential 隔離。
 - **驗收條件**：另立 sandbox scope 提案（範圍、技術選型、退出條件）；在此之前 TCA runner 明文拒絕信任邊界外的目標。
 - **依賴／裁決**：提案本身需 owner 立項。
+- **狀態（rev91）**：**信任邊界防護與提案文件已落地於 `feat/wave2-track-d`（待 PR 合併進 `main`）；sandbox 提案立項與退出條件仍保留由 owner 裁決**——已依裁決 #7 於 `app_gate.go`、`internal/gatepolicy/tca.go` 與 `internal/evidence/runner.go` 落地信任邊界拒絕機制（fail-closed `ReconcileBindings`、`ErrUntrustedTarget`、`ValidateTrustedTarget`／`ValidateTrustedRepo`／`ValidateTrustedCommand`、反斜線與 symlink escape 防護），並備妥 [`tca-sandbox-scope-proposal.md`](tca-sandbox-scope-proposal.md)；**Owner 閘門（維持未授權／待裁決）**：sandbox scope 提案本身之正式立項與退出條件核准。
 
 ### D4 資源 admission control
 
@@ -457,6 +466,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 - **驗收條件**：定義並落地——每 provider session 上限、idle parking／suspend、CPU／RSS 警示、context 長度與 log 體積上限、evidence runner 併行上限。
 - **依賴／裁決**：上限數值需 owner 裁決；機制為工程項。
 - **設計參考（rev88）**：[`external-references.md`](external-references.md) §3.7（預算模型：絕對期限、以剩餘時間為上限、partial／unknown 用量標記）。只是設計時的參考；外部專案的預設值不沿用，範圍也與本票不等價。
+- **狀態（rev91）**：**工程機制與設計文件已落地於 `feat/wave2-track-d`（待 PR 合併進 `main`）；正式上限數值仍維持待 owner 裁決**——已於 `internal/appcore/admission.go`、`app_admission.go`、`app_sessions.go`、`app_session_restore.go`、`app_evidence.go`、`app_taskrun.go`、前端 `AdmissionStatus` binding 與 [`d4-admission-control.md`](d4-admission-control.md) 落地可組態 admission control（每 provider session 上限、兩階段 idle parking／suspend 與多代殘留清理確認、CPU／RSS `known`/`partial`/`unknown` 水位警示、完整 context 與 `events.jsonl`／`recordings/*.ndjson`／`wire-logs/*.jsonl` 三條 log 路徑寫入前有界上限並保留 terminal `state_change` 收尾、evidence runner 併行上限）；**Owner 閘門（維持待裁決）**：各項正式上限數值仍待 owner 裁決核定（未沿用外部預設）。
 
 ### D5 BDD scenario 與測試的 metadata 自動追蹤
 
@@ -464,6 +474,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
 - **驗收條件**：(1) active scenario 具穩定 ID；(2) 測試以 metadata 宣告 scenario ID；(3) CI 驗證每個 active scenario 至少一個對應測試（掛 B2）；(4) 驗收報告可從 metadata 自動產生。
 - **依賴／裁決**：CI 部分依賴 B2；無需裁決。
 - **設計參考（rev88）**：[`external-references.md`](external-references.md) §3.2（驗收 ID 集合檢查）。只是設計時的參考；scenario 與測試之間允許多對多，並對齊本票與 D7b 的關係，不另建平行的追蹤機制。
+- **狀態（rev91）**：**已於 Wave 1（PR #50）合併至 `main`（`a48e5dd`）**——已於 `docs/architecture/features/*.feature` 指派 71 條穩定 `@ID`、建立 `docs/architecture/features/bdd-bindings.json` 與 `internal/bddtrace/`，並實作 `.github/scripts/check-bdd-trace.mjs`（覆蓋 71/71 active scenarios、162 test mappings，且已掛入 `.github/workflows/ci.yml` `checksums` job）；在 `D7b` 證明等價 traceability 前持續有效。
 
 ### D6 票 AI 探索式測試與規格回饋流程（rev79 新增；aggregate，D6a＋D6b 完成才關）
 
@@ -479,6 +490,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
        - 新增或改變 Rule、範圍、門檻或商業選擇，先寫成 candidate Rule／Example 交 owner 核准；
        - 完成分流並取得對應授權後，才寫「預期會在目標 assertion 失敗」的紅燈測試；setup 或環境失敗不算紅燈。
   - **依賴／裁決**：依賴 B3a（已完成）與附錄 A.5；探索範圍與界線需 owner 裁決。
+  - **狀態（rev91）**：**流程契約與 validator 已於 Wave 1（PR #50）合併至 `main`（`a48e5dd`）；探索範圍與界線待 owner 裁決**——已落地 [`d6a-exploratory-workflow-contract.md`](d6a-exploratory-workflow-contract.md)、`schemas/exploratory-observation.schema.json` 與 `.github/scripts/validate-d6a-observation.mjs`（selftest 已掛入 `.github/workflows/ci.yml` `checksums` job）；**Owner 閘門（維持待裁決）**：實際探索範圍與界線仍待 owner 裁決。
 - **D6b 受控 browser 試跑**
   - **驗收條件**：
     1. 固定 source、build 與 SHA，並另外取得執行授權。
@@ -489,6 +501,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
     - infrastructure failure 記為「無法判定」；
     - browser 的結果不得外推到 native。
   - **依賴／裁決**：依賴 D6a；執行授權需 owner 裁決。
+  - **狀態（rev91）**：**Owner-Gated／維持未授權、未實作**——尚無任何 D6b 試跑執行或證據封存，須待 D6a 範圍界線定案並取得 owner 明確執行授權後方得啟動。
 
 ### D7 票 Gherkin runner 導入（rev79 新增；aggregate，D7a＋D7b 完成才關）
 
@@ -500,6 +513,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
     - 與現有 feature 檔、測試架構的適配程度。
     - **沒有合格候選時，回報 owner 決定，不得為了完成「導入」而硬選。**
   - **依賴／裁決**：依賴 D6b。
+  - **狀態（rev91）**：**Spike 評估報告已於 Wave 1（PR #50）合併至 `main`（`a48e5dd`）**——已於 [`gherkin-runner-spike.md`](gherkin-runner-spike.md) 完成 `godog`、`cucumber-js` 與 `D5` 之跨層定位、相依成本與相容性評估；結論回報 owner 決定——無單一跨層合格候選，不為了完成「導入」而硬選，亦不取代 `D5`。
 - **D7b bounded integration**
   - **驗收條件**：
     1. 先做一個具名的 vertical slice。
@@ -509,6 +523,7 @@ cleanup_incomplete，四案皆符合，非推自測試通過；四案的等待�
     5. 依 D5 的條件處理與 D5 的關係：逐項證明等價或更強，才能將 D5 標為 superseded；否則只整合。
     6. **收尾時**，檢查並更新參考型 SDLC 的 A.4、§10 與 v2.1 修訂記錄的現況措辭。更新時保留「runner 不是通用 BDD 的必備條件」，並保留未遷移範圍以 D5 作為 fallback。
   - **依賴／裁決**：依賴 D7a，以及 owner 對 runner 選型與相依套件的核准。
+  - **狀態（rev91）**：**維持暫停（Owner-Gated／未授權、未實作）**——嚴格依賴 `D6b` 完成、`D7a` 評估結果及 owner 對 runner 選型與相依套件之明確核准；參考型 SDLC A.4／§10 現況措辭維持不變。
 
 ---
 
@@ -691,6 +706,7 @@ rev1／rev2 誤將此系列列為 pending——實際工作**均已於外部審�
 ---
 
 ## 修訂記錄
+- rev91（2026-12-06）：同步軌道 D Wave 1（PR #50 合併至 `main` `a48e5dd`）與 Wave 2（整合分支 `feat/wave2-track-d` 已落地、待 PR 合併進 `main`）之實際狀態——Wave 1 已將 `D1` M4.5 前置項（`step_rank_check.go`、`a9_fixture_test.go`、`domainspec-m45-preconditions.md`）、`D5`（`internal/bddtrace`、`check-bdd-trace.mjs`、71/71 active scenarios、162 mappings，掛入 CI `checksums` job）、`D6a`（`d6a-exploratory-workflow-contract.md`、`exploratory-observation.schema.json`、`validate-d6a-observation.mjs`，掛入 CI `checksums` job）與 `D7a`（`gherkin-runner-spike.md`）併入 `main`；Wave 2 已於 `feat/wave2-track-d` 落地 `D3`（`app_gate.go`、`internal/gatepolicy/tca.go`、`internal/evidence/runner.go`、fail-closed `ReconcileBindings`、反斜線與 symlink escape 防護、`tca-sandbox-scope-proposal.md`）、`D2a`（`internal/audit/chain.go`、`app.go`、`app_lifecycle.go`、`app_taskrun.go`、`VerifyAuditLog` binding、`d2a-audit-tamper-evident-boundaries.md`）與 `D4`（`internal/appcore/admission.go`、`app_admission.go`、`app_sessions.go`、`app_session_restore.go`、`app_evidence.go`、`app_taskrun.go`、`AdmissionStatus` binding、`d4-admission-control.md`）；維持 `D1` M4.5 實作放行、`D2a` 宣稱邊界檢核表、`D2b`（未授權）、`D3` sandbox 立項與退出條件、`D4` 正式上限數值、`D6a` 探索範圍界線、`D6b`（未授權）、`D7b`（暫停）及既有 `B1`/`B2`/`B3a`/`B3b`/`C` 軌狀態、估點表、歷史小計與 `rev1`–`rev90` 原文不變。
 - rev90（2026-12-05）：同步 PR #48（`b65c646` `B3b-ready`／`B3b-RC-1`、`8915596` `C1a`–`C1c`、`a4c41ab` `C2`）與 PR #49（`386889e` `README` 瘦身＋`docs/testing/browser-e2e.md`、`2308c78` `app.go` 拆分為 14 個 `app_*.go`＋`internals.md`）合併至 `origin/main`（`2308c78`）後之現況；補齊估點表 `B5`／`B6a`／`B6b`「已完成」與 `B3b-ready`／`B3b-RC-1`／`C1a`–`C1c`／`C2`「已合併」標記；維持 `B3b-CI-1a`（PAUSED at T0）、`B3b-CI-1b`／`B3b-CI-2`（未授權／受阻）與 `B3b-RC-2`（外部）不變；明載軌道 D（`D1`–`D7b`）於 `origin/main`（`2308c78`）尚未併入 `main`；點數、歷史小計與 `rev1`–`rev89` 原文不變。
 - rev89（2026-11-11）：回填 B3b-CI-1 的進展——方案核准、CI-1a 授權、T0 未通過且暫停，三種狀態分開記錄；沒有實作完成。估點表把 B3b-CI-1 拆成 CI-1a／CI-1b 兩列，B3b 合計改為 3.3–5.0 pt（算術更新）。
 - rev88（2026-11-11）：新增外部參考對照文件與 mailroom 範本；C1、D1、D4、D5 各加一行設計參考連結。不改驗收條件、契約或點數。
