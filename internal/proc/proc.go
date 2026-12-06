@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -43,16 +44,17 @@ var ErrCleanupIncomplete = errors.New("proc: cleanup incomplete: process group n
 // 契約（v1.6）：呼叫端必須在 Start 後並行持續汲取 Stdout——supervisor 不做 stdout
 // spool，若無人讀，子程序輸出超過 pipe buffer 會卡在 write、永不退出。
 type Proc struct {
-	cmd      *exec.Cmd
-	pgid     int
-	grace    time.Duration
-	Stdin    io.WriteCloser
-	Stdout   io.ReadCloser
-	mu       sync.Mutex
-	stderr   []byte // 最後 64KB
-	exit     Exit
-	exitedCh chan struct{} // 子程序本體已退出
-	doneCh   chan struct{} // Exit 已快取（stderr 收完）
+	cmd          *exec.Cmd
+	pgid         int
+	grace        time.Duration
+	Stdin        io.WriteCloser
+	Stdout       io.ReadCloser
+	mu           sync.Mutex
+	stderr       []byte // 最後 64KB
+	exit         Exit
+	exitedCh     chan struct{} // 子程序本體已退出
+	doneCh       chan struct{} // Exit 已快取（stderr 收完）
+	leaderExited atomic.Bool   // cmd.Wait 已返回（純唯讀觀測，不影響既有生命週期）
 	// exited／canceled：兩者都在 p.mu 底下，因此有**因果關係**而不只是沒有 data
 	// race（reviewer 2026-08-20）。
 	//
@@ -354,6 +356,7 @@ func Start(ctx context.Context, cfg Config) (*Proc, error) {
 	}()
 	go func() { // supervisor：唯一呼叫 cmd.Wait 的地方
 		werr := cmd.Wait()
+		p.leaderExited.Store(true)
 		p.mu.Lock()
 		p.exited = true // 先記錄事實，再開放觀察（見 exited 欄位 doc）
 		p.mu.Unlock()
@@ -464,6 +467,13 @@ func (p *Proc) CanceledByContext() bool {
 // Done 在 Exit 已快取（stderr EOF 或有界清理強制解除本端 pipe 等待其一，B2c-4
 // D8）後關閉；select-default 即為非阻塞存活判定（v1.7）。
 func (p *Proc) Done() <-chan struct{} { return p.doneCh }
+
+// LeaderExited reports whether the direct child leader process has already
+// exited (cmd.Wait returned), even while group cleanup or stderr draining is
+// still pending before Done closes.
+func (p *Proc) LeaderExited() bool {
+	return p != nil && p.leaderExited.Load()
+}
 
 func (p *Proc) Terminate() error { // group SIGTERM → grace 內未退出 → group SIGKILL
 	// 送訊號與記錄 termSent 在**同一個臨界區**、且只有 syscall 成功才記錄
