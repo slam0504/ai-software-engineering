@@ -1,6 +1,6 @@
 # B3b Layer 3 Release Candidate Checklist & Release Policy (`B3b-RC-1`)
 
-> 版本：v1.0（對應 `docs/architecture/pre-m4-readiness-backlog.md` `rev78`／`rev80`／`rev89` 與 `docs/collaboration/development-contract-workflow.md` §0）
+> 版本：v1.1（對應 `docs/architecture/pre-m4-readiness-backlog.md` `rev78`／`rev80`／`rev89`／`rev92`、[`2026-12-07-b3b-l1-smoke.md`](../superpowers/plans/2026-12-07-b3b-l1-smoke.md) 與 `docs/collaboration/development-contract-workflow.md` §0）
 > 性質：**living 政策與執行檢查清單文件**（`B3b-RC-1` 產物；依 `rev80`／`rev89` 獨立於 L1 實作，可先行定稿與維護）。
 > 適用對象：執行 Release Candidate（RC）實機視覺驗收（`B3b-RC-2`）的操作者、審查者與發布決策者（owner）。
 
@@ -8,17 +8,17 @@
 
 ## 1. B3b 三層驗證架構與現行邊界
 
-依 [`pre-m4-readiness-backlog.md`](pre-m4-readiness-backlog.md)（`rev78` 重新定位、`rev89` 更新狀態），原 B3b 驗收拆分為三個獨立驗證層次（與 `B3b-CI-1` 方案內部的「兩層 driver custody 架構」為不同概念）：
+依 [`pre-m4-readiness-backlog.md`](pre-m4-readiness-backlog.md)（`rev78` 重新定位、`rev89` 更新狀態、`rev92` 同步 L1 重新起案進度），原 B3b 驗收拆分為三個獨立驗證層次（與 `B3b-CI-1` 方案內部的「兩層 driver custody 架構」為不同概念）：
 
-| 層次 | 票號 | 定位與驗證範圍 | 明確不主張項目 | 目前狀態與授權邊界（`rev89`） |
+| 層次 | 票號 | 定位與驗證範圍 | 明確不主張項目 | 目前狀態與授權邊界（`rev92`） |
 |---|---|---|---|---|
-| **L1** | `B3b-CI`（`B3b-CI-1a`／`B3b-CI-1b`／`B3b-CI-2`） | `push` 至 `main` 時執行 packaged `.app` startup／bundle smoke（無 UI 斷言）：artifact 身分與安全解壓、隔離空 workspace 啟動、`startup` audit 檢查點、bundle CLI（`claude-code`／`codex`）存在與 `--version` 比對、有界 teardown 與 `term_converged=true`／`residual=0`；（`B3b-ready` 完成後）`frontend_ready` 恰好 1 筆。 | 不主張 Vue 已掛載（`B3b-ready` 前）、主要 pane 可見、CSS 正確、畫面非空白。 | **`B3b-CI-1a` 限 repo 外、離線、fake-only 環境執行，且目前於 T0 暫停**（`TestM1PlantedFifoLeavesNothingBehind.test_fifo_at_unreaped_children_log_is_never_touched_on_a_normal_run` 於全套與診斷 D1 出現 `outer_subprocess_timeout_exceeded:6.0`，原因未明；T1 起尚未開始）；見 [`development-contract-workflow.md`](../collaboration/development-contract-workflow.md) §0。**`B3b-CI-1b`、`B3b-CI-2`、native 執行、repo 修改、CI 整合與發布皆未授權／受阻**。不得未經授權在 repo 內新增 `scripts/smoke-packaged-app.sh` 或於 `.github/workflows/ci.yml` 加入 `push: branches: [main]` native smoke job。 |
-| **L2** | `B3b-ready` | 前端與 binding 就緒訊號（產品票）：前端僅於 `CLIInfo()` 成功、為最新 request token 且 `ready === "true"` 時呼叫 `ReadyAck()`；後端以一般交易閘保護的 thin wrapper `ReadyAck() error` 重讀自己的 `startupSnapshot()`，於 `phaseReady && ready == true` 時以可回報錯誤的 audit helper 恰好寫入一筆 `frontend_ready`（寫入失敗不鎖定狀態可重試；成功後重複／並行呼叫採 idempotent success）。 | **不主張像素已經畫出來**，亦不取代實機 GUI 視覺檢查。 | 獨立產品票，不以前置 L1 實作為條件。 |
-| **L3** | `B3b-RC`（`B3b-RC-1`／`B3b-RC-2`） | **Release Candidate 真實 Mac 視覺檢查**：在實體 macOS 機器上以不可變候選 artifact 啟動，實機目視確認主視窗與雙 pane 可見且有內容、實際 UI binding 往返、bundle CLI 版本核對、隱私處理截圖與結果封存。 | 不替代 CI required checks 或後端 `-race`／Playwright fake E2E 回歸驗證。 | **`B3b-RC-1`**（本文件）為 in-repo 交付項，依 `rev80`／`rev89` 獨立於 L1 實作。**`B3b-RC-2`**（首次實機視覺執行與證據封存）為外部實機任務，依賴本文件與可用的實體 Mac。 |
+| **L1** | `B3b-CI`（`B3b-CI-1a`／`B3b-CI-1b`／`B3b-CI-2`） | `push` 至 `main` 時執行 packaged `.app` startup／bundle smoke（無 UI 斷言）：artifact 身分與安全解壓、隔離空 workspace 啟動、`startup` audit 檢查點、bundle CLI（`claude-code`／`codex`）存在與 `--version` 比對、有界 teardown 與 `term_converged=true`／`residual=0`；（`B3b-ready` 完成後）`frontend_ready` 恰好 1 筆。 | 不主張 Vue 已掛載（`B3b-ready` 前）、主要 pane 可見、CSS 正確、畫面非空白。 | 先前 repo 外 `b3b/` 舊目錄（`source032`／`PROPOSAL-FINAL.md`，原於 T0 暫停；見 [`development-contract-workflow.md`](../collaboration/development-contract-workflow.md) §0）已清除，Owner（2026-12-07）核准改於 repo 內以 **Go 單層 direct custody** 重新起案實作（[`2026-12-07-b3b-l1-smoke.md`](../superpowers/plans/2026-12-07-b3b-l1-smoke.md)）。目前 `feat/b3b-l1-smoke`（**尚未併入 `main`，待 PR 合併**）已落地 `p1`（[`features/b3b-l1-smoke.feature`](features/b3b-l1-smoke.feature) `@B3B-L1-01`–`@B3B-L1-08`、`internal/packsmoke/` 引擎與離線 fake-only `-race` 測試）與 `p2`（`cmd/smoke-packaged-app` 薄 CLI 與 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 之 `main` push／`workflow_dispatch` `b3b-l1-smoke` job，採雙重 native gate 且維持既有 4 個 PR required checks 不變）。**首次真實 GitHub Actions `main` push `b3b-l1-smoke` 實跑將於 PR 合併進 `main` 後執行驗證**；取得 current `main` SHA 真實 L1 `success` 前發布資格仍為 **`NO-GO`**。 |
+| **L2** | `B3b-ready` | 前端與 binding 就緒訊號（產品票）：前端僅於 `CLIInfo()` 成功、為最新 request token 且 `ready === "true"` 時呼叫 `ReadyAck()`；後端以一般交易閘保護的 thin wrapper `ReadyAck() error` 重讀自己的 `startupSnapshot()`，於 `phaseReady && ready == true` 時以可回報錯誤的 audit helper 恰好寫入一筆 `frontend_ready`（寫入失敗不鎖定狀態可重試；成功後重複／並行呼叫採 idempotent success）。 | **不主張像素已經畫出來**，亦不取代實機 GUI 視覺檢查。 | **已於 PR #48（`b65c646`）合併至 `main`（`rev90`）**；獨立產品票，不以前置 L1 實作為條件。 |
+| **L3** | `B3b-RC`（`B3b-RC-1`／`B3b-RC-2`） | **Release Candidate 真實 Mac 視覺檢查**：在實體 macOS 機器上以不可變候選 artifact 啟動，實機目視確認主視窗與雙 pane 可見且有內容、實際 UI binding 往返、bundle CLI 版本核對、隱私處理截圖與結果封存。 | 不替代 CI required checks 或後端 `-race`／Playwright fake E2E 回歸驗證。 | **`B3b-RC-1`**（本文件）已於 PR #48（`b65c646`）合併至 `main`，並於 `v1.1` 同步 L1 現況。**`B3b-RC-2`**（首次實機視覺執行與證據封存）為外部實機任務，依賴本文件與可用的實體 Mac（尚未完成，發布資格維持 **`NO-GO`**）。 |
 
 ---
 
-## 2. Fail-Closed 發布資格政策（`rev78`／`rev85`／`rev89`）
+## 2. Fail-Closed 發布資格政策（`rev78`／`rev85`／`rev89`／`rev92`）
 
 Workbench App 的發布資格採 **fail-closed 雙閘門**原則，任一閘門未滿足即阻擋發布（`NO-GO`）：
 
@@ -26,7 +26,7 @@ Workbench App 的發布資格採 **fail-closed 雙閘門**原則，任一閘門�
    - 僅當 **current `main` SHA** 對應的 L1 run **已存在、狀態為 `completed` 且 `conclusion=success`** 時，才具備發布前置資格。
    - 缺席、尚未完成（`queued`／`in_progress`），或任何非 `success` 結果（如 `failure`、`cancelled`、`timed_out`、`skipped`）一律阻擋發布。
    - 舊 `main` SHA 的 L1 `success` 不得沿用；若失敗，必須透過新的 PR（fix-forward）修正，並由新的 current `main` SHA 重新取得 L1 `success` 才可解除阻擋。
-   - **現行狀態宣告（`rev80`／`rev89`）**：因 L1 尚未完成整合與實跑驗收（`B3b-CI-1a` 停在 T0、`B3b-CI-1b`／`B3b-CI-2` 未授權／受阻），**目前不具備 Workbench App 版本發布資格**。本發布政策不影響 [`ci-merge-policy.md`](ci-merge-policy.md) 所規範的一般 PR 與文件合併流程（required checks 仍為 `go`、`frontend`、`wails-build`、`checksums`）。
+   - **現行狀態宣告（`rev92`）**：先前 repo 外 L1 目錄（原於 T0 暫停）已清除，Owner（2026-12-07）核准改以 repo 內 **Go 單層 direct custody** 重新起案於 `feat/b3b-l1-smoke`（`p1` 核心引擎與 `p2` CLI／`main` push `b3b-l1-smoke` job 已落地，待 PR 合併進 `main` 後執行首次真實 `main` push 實跑驗收）。在未併入 `main` 並取得 current `main` SHA 的真實 L1 `success`，且尚未完成 L3 `B3b-RC-2` 實體 Mac 視覺簽核通過前，**目前仍不具備 Workbench App 版本發布資格（`NO-GO`）**。本發布政策不影響 [`ci-merge-policy.md`](ci-merge-policy.md) 所規範的一般 PR 與文件合併流程（required checks 仍為 `go`、`frontend`、`wails-build`、`checksums`）。
 2. **L3 實機 RC 視覺閘門（`B3b-RC-2`）**：
    - 必須在實體 macOS 環境使用與候選版本完全相同的不可變 artifact 完成 §3 全部 6 項檢查，且無任何未解決的阻擋項。
 3. **例外放行規則（Exception Policy）**：
@@ -182,3 +182,4 @@ Workbench App 的發布資格採 **fail-closed 雙閘門**原則，任一閘門�
 
 - v1.0（`B3b-RC-1`）：建立 L3 Release Candidate 檢查清單與發布政策文件，涵蓋 B3b 三層架構與 `rev89` T0 暫停／授權邊界、fail-closed 發布資格政策、Checks 1–6 實機驗收步驟與可複製簽核範本。
 - v1.0.1（`B3b-RC-1` r1 修正）：在 Check 1 與 §4 簽核範本明確分列外層下載 artifact ZIP（與 GitHub Actions API `digest` 比對）、解壓後 `sdlc-workbench.app.tgz` 與 `sdlc-workbench.app/Contents/MacOS/sdlc-workbench` 三層 SHA-256。
+- v1.1（`rev92` 文件同步）：同步 B3b L1 現況——舊 repo 外 `b3b/` 目錄已清除，Owner（2026-12-07）核准改於 repo 內以 Go 單層 direct custody 重新起案於 `feat/b3b-l1-smoke`（待 PR 合併進 `main` 後執行首次真實 `main` push `b3b-l1-smoke` 實跑驗收），並同步 `B3b-ready`／`B3b-RC-1` 已由 PR #48 合併狀態；在取得 current `main` SHA 真實 L1 `success` 與 L3 `B3b-RC-2` 通過前仍維持 `NO-GO`。§3 Checks 1–6 與 §4 簽核範本維持不變。
