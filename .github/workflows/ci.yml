@@ -164,3 +164,220 @@ jobs:
         run: node .github/scripts/check-bdd-trace.mjs
       - name: d6a observation schema validator selftest
         run: node .github/scripts/validate-d6a-observation.selftest.mjs
+  b3b-l1-smoke:
+    name: b3b-l1-smoke
+    needs: [wails-build]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          check-latest: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '26'
+      - name: prepare evidence directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p b3b-l1-evidence
+          date -u +%Y-%m-%dT%H:%M:%SZ > b3b-l1-evidence/started.txt
+      - name: verify and download wails-app-tar artifact from current run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const evidenceDir = 'b3b-l1-evidence';
+          fs.mkdirSync(evidenceDir, { recursive: true });
+
+          const token = process.env.GITHUB_TOKEN || '';
+          const repo = process.env.GH_REPO || '';
+          const runId = process.env.GH_RUN_ID || '';
+          const runAttempt = process.env.GH_RUN_ATTEMPT || '';
+          const sha = process.env.GH_SHA || '';
+          const githubEnvPath = process.env.GITHUB_ENV || '';
+
+          function writeDiag(name, data) {
+            fs.writeFileSync(
+              path.join(evidenceDir, name),
+              typeof data === 'string' ? data : JSON.stringify(data, null, 2) + '\n',
+            );
+          }
+
+          function fail(msg, extra) {
+            writeDiag('artifact-download-error.json', {
+              error: msg,
+              timestamp: new Date().toISOString(),
+              repo,
+              run_id: runId,
+              run_attempt: runAttempt,
+              head_sha: sha,
+              extra: extra || null,
+            });
+            console.error(msg);
+            process.exit(1);
+          }
+
+          (async () => {
+            if (!token || !repo || !runId || !sha) {
+              fail('missing required GitHub Actions environment variables');
+            }
+
+            const apiHeaders = {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+              'User-Agent': 'b3b-l1-smoke-ci',
+            };
+
+            const artifacts = [];
+            for (let page = 1; ; page += 1) {
+              const url = `https://api.github.com/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100&page=${page}`;
+              const resp = await fetch(url, { headers: apiHeaders });
+              if (!resp.ok) {
+                const body = await resp.text();
+                fail(`GitHub artifacts API returned ${resp.status}`, { page, body: body.slice(0, 1000) });
+              }
+              const payload = await resp.json();
+              const pageItems = Array.isArray(payload.artifacts) ? payload.artifacts : [];
+              artifacts.push(...pageItems);
+              if (pageItems.length < 100 || artifacts.length >= (payload.total_count || 0)) {
+                break;
+              }
+            }
+
+            writeDiag('artifacts-api-summary.json', artifacts.map((a) => ({
+              id: a.id,
+              name: a.name,
+              expired: a.expired,
+              digest: a.digest || '',
+              size_in_bytes: a.size_in_bytes,
+              workflow_run: a.workflow_run ? { id: a.workflow_run.id, head_sha: a.workflow_run.head_sha } : null,
+            })));
+
+            const matches = artifacts.filter((a) => a.name === 'wails-app-tar' && a.expired === false);
+            if (matches.length !== 1) {
+              fail(`expected exactly 1 non-expired wails-app-tar artifact, found ${matches.length}`);
+            }
+
+            const art = matches[0];
+            const wfRunId = art.workflow_run && art.workflow_run.id != null ? String(art.workflow_run.id) : '';
+            const wfHeadSHA = art.workflow_run && art.workflow_run.head_sha ? String(art.workflow_run.head_sha) : '';
+            const digest = typeof art.digest === 'string' ? art.digest.trim() : '';
+
+            if (wfRunId !== String(runId)) {
+              fail(`artifact workflow_run.id mismatch: got=${wfRunId} expected=${runId}`);
+            }
+            if (wfHeadSHA !== String(sha)) {
+              fail(`artifact workflow_run.head_sha mismatch: got=${wfHeadSHA} expected=${sha}`);
+            }
+            if (!/^sha256:[0-9a-f]{64}$/i.test(digest)) {
+              fail(`artifact digest missing or invalid: ${JSON.stringify(digest)}`);
+            }
+            if (!art.archive_download_url) {
+              fail('artifact archive_download_url is empty');
+            }
+
+            const metadata = {
+              run_id: String(runId),
+              attempt: String(runAttempt),
+              head_sha: String(sha),
+              artifact_id: String(art.id),
+              artifact_name: String(art.name),
+              api_digest: digest,
+              size_in_bytes: art.size_in_bytes,
+              created_at: art.created_at,
+            };
+            writeDiag('artifact-metadata.json', metadata);
+
+            const dlInit = await fetch(art.archive_download_url, {
+              headers: apiHeaders,
+              redirect: 'manual',
+            });
+            let zipResp = dlInit;
+            if (dlInit.status >= 300 && dlInit.status < 400) {
+              const location = dlInit.headers.get('location');
+              if (!location) {
+                fail(`artifact download redirect (${dlInit.status}) missing location header`);
+              }
+              zipResp = await fetch(location);
+            }
+            if (!zipResp.ok) {
+              const body = await zipResp.text();
+              fail(`artifact zip download failed with HTTP ${zipResp.status}`, { body: body.slice(0, 1000) });
+            }
+
+            const buf = Buffer.from(await zipResp.arrayBuffer());
+            const zipPath = path.join(evidenceDir, 'wails-app-tar.zip');
+            fs.writeFileSync(zipPath, buf);
+
+            if (githubEnvPath) {
+              const lines = [
+                `B3B_RUN_ID=${metadata.run_id}`,
+                `B3B_RUN_ATTEMPT=${metadata.attempt}`,
+                `B3B_HEAD_SHA=${metadata.head_sha}`,
+                `B3B_ARTIFACT_ID=${metadata.artifact_id}`,
+                `B3B_ARTIFACT_NAME=${metadata.artifact_name}`,
+                `B3B_API_DIGEST=${metadata.api_digest}`,
+              ];
+              for (const line of lines) {
+                if (/[\r\n]/.test(line.slice(line.indexOf('=') + 1))) {
+                  fail(`unexpected newline in GITHUB_ENV value: ${line}`);
+                }
+              }
+              fs.appendFileSync(githubEnvPath, lines.join('\n') + '\n');
+            }
+          })().catch((err) => {
+            fail(`unexpected error querying/downloading artifact: ${err && err.stack ? err.stack : String(err)}`);
+          });
+          EOF
+      - name: run packaged-app smoke
+        shell: bash
+        env:
+          B3B_ALLOW_NATIVE: '1'
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_HEAD_SHA: ${{ github.sha }}
+        run: |
+          set +e
+          go run ./cmd/smoke-packaged-app \
+            --allow-native \
+            --artifact-zip b3b-l1-evidence/wails-app-tar.zip \
+            --run-id "$B3B_RUN_ID" \
+            --attempt "$B3B_RUN_ATTEMPT" \
+            --head-sha "$B3B_HEAD_SHA" \
+            --artifact-id "$B3B_ARTIFACT_ID" \
+            --artifact-name "$B3B_ARTIFACT_NAME" \
+            --api-digest "$B3B_API_DIGEST" \
+            --expected-run-id "$EXPECTED_RUN_ID" \
+            --expected-head-sha "$EXPECTED_HEAD_SHA" \
+            --expected-artifact-id "$B3B_ARTIFACT_ID" \
+            --expected-artifact-name wails-app-tar \
+            --repo-root . \
+            --out-dir b3b-l1-evidence \
+            2>&1 | tee b3b-l1-evidence/smoke-cli.out
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > b3b-l1-evidence/smoke-cli.rc
+          exit "$rc"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: b3b-l1-smoke-evidence
+          path: b3b-l1-evidence
+          if-no-files-found: error
+          include-hidden-files: true
