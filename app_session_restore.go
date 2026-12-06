@@ -172,12 +172,68 @@ func (a *App) loadSessionRegistry() ([]wsregistry.Entry, error) {
 		}
 	}
 
+	adm := a.ensureAdmission()
+	restoreTargets := make([]appcore.AdmissionRestoreTarget, len(restorable))
+	for i, e := range restorable {
+		restoreTargets[i] = appcore.AdmissionRestoreTarget{
+			WSID:     appcore.WSID(e.WSID),
+			Provider: contract.Provider(e.Provider),
+		}
+	}
+	if aerr := adm.CheckRestoreBatch(restoreTargets); aerr != nil {
+		a.audit("session_registry_admission_rejected", map[string]any{
+			"path":  path,
+			"error": aerr.Error(),
+		})
+		return nil, fmt.Errorf("session registry 還原遭 admission control 拒絕（一筆都不還原，避免 Manager 與 admission 不一致）：%w", aerr)
+	}
+
 	// Pass 2：驗證通過才真的還原。
 	a.startupStep("restore_dormant")
+	type restoredRollback struct {
+		wsid          appcore.WSID
+		newlyAdmitted bool
+		newlyRestored bool
+	}
+	applied := make([]restoredRollback, 0, len(restorable))
+	rollbackRestore := func() {
+		for i := len(applied) - 1; i >= 0; i-- {
+			item := applied[i]
+			if item.newlyRestored {
+				_ = a.manager.RemoveSession(item.wsid)
+			}
+			if item.newlyAdmitted {
+				adm.ReleaseSession(item.wsid)
+			}
+		}
+	}
 	for _, e := range restorable {
-		if rerr := a.manager.RestoreDormant(appcore.WSID(e.WSID), contract.Provider(e.Provider)); rerr != nil {
+		w := appcore.WSID(e.WSID)
+		p := contract.Provider(e.Provider)
+		_, wasTracked := adm.SessionState(w)
+		if aerr := adm.AdmitSession(p, w); aerr != nil {
+			rollbackRestore()
+			a.audit("session_registry_admission_rejected", map[string]any{
+				"path":     path,
+				"wsid":     e.WSID,
+				"provider": e.Provider,
+				"error":    aerr.Error(),
+			})
+			return nil, fmt.Errorf("app: admit restored session wsid=%s provider=%s: %w", e.WSID, e.Provider, aerr)
+		}
+		_, hadSlot := a.manager.ProviderOf(w)
+		if rerr := a.manager.RestoreDormant(w, p); rerr != nil {
+			if !wasTracked {
+				adm.ReleaseSession(w)
+			}
+			rollbackRestore()
 			return nil, fmt.Errorf("app: restore dormant wsid=%s provider=%s: %w", e.WSID, e.Provider, rerr)
 		}
+		applied = append(applied, restoredRollback{
+			wsid:          w,
+			newlyAdmitted: !wasTracked,
+			newlyRestored: !hadSlot,
+		})
 	}
 	// 跳過筆數是**降級但還能用**的那一類，所以走 noteStartupWarning（往後接），
 	// 不是 blocker。rev2 之前這裡有一段「刻意留到最後才寫、因為 first-wins」的

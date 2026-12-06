@@ -222,10 +222,13 @@ func (a *App) startClaudeWithOptions(w appcore.WSID, prompt, resume, recordCase,
 	// pump：錄流 tap ＋ init 綁定 registry → 一律經 Manager.Emit（該 WSID slot）
 	done := appcore.Pump(sess.Events(), func(ev contract.Event) {
 		if rec != nil {
-			if lerr := rec.Line(ev.Raw); lerr != nil {
-				a.noteWSEmitError("emit", w, a.manager.Emit(w, contract.Event{
-					Provider: contract.ProviderClaude,
-					Kind:     contract.KindStreamError, Raw: []byte(lerr.Error()), Err: lerr}))
+			predicted := int64(len(ev.Raw) + 1)
+			if a.tryObserveSessionLogBytes(w, predicted) {
+				if lerr := rec.Line(ev.Raw); lerr != nil {
+					a.noteWSEmitError("emit", w, a.manager.Emit(w, contract.Event{
+						Provider: contract.ProviderClaude,
+						Kind:     contract.KindStreamError, Raw: []byte(lerr.Error()), Err: lerr}))
+				}
 			}
 		}
 		if info := claude.ParseInit(ev); info != nil {
@@ -292,25 +295,80 @@ func (a *App) startClaudeWithOptions(w appcore.WSID, prompt, resume, recordCase,
 // 遷移前 sess == nil 的同一形狀（NewSession 的 teardown 失敗路徑依賴它）。
 func (a *App) claudeTeardown(host *sessionHost) func() error {
 	return func() error {
-		if host == nil || host.sess == nil {
-			return errors.New("no active claude session")
-		}
-		if h := a.hookClaudeTeardownBarrier; h != nil { // 測試 barrier：見 App 欄位 doc；任一呼叫端（OnceValue 或 fresh 閉包）真正執行的進入點
-			h()
-		}
-		fin := func(ex ports.Exit) error {
-			if host.lease != nil {
-				return host.lease.Finalize(ex)
-			}
+		return a.runClaudeTeardown(host, false)
+	}
+}
+
+func (a *App) claudeIdleParkTeardown(host *sessionHost) error {
+	return a.runClaudeTeardown(host, true)
+}
+
+func (a *App) claudeRetryCleanup(host *sessionHost) bool {
+	if h := a.hookClaudeRetryCleanup; h != nil {
+		return h(host)
+	}
+	if host == nil || host.sess == nil {
+		return true
+	}
+	return host.sess.RetryCleanup()
+}
+
+func (a *App) runClaudeTeardown(host *sessionHost, requireConfirmedRelease bool) error {
+	if host == nil || host.sess == nil {
+		return errors.New("no active claude session")
+	}
+	if h := a.hookClaudeTeardownBarrier; h != nil { // 測試 barrier：見 App 欄位 doc；任一呼叫端（OnceValue 或 fresh 閉包）真正執行的進入點
+		h()
+	}
+	fin := func(ex ports.Exit) error {
+		if requireConfirmedRelease && !ex.Exited {
 			return nil
 		}
-		ex, err := appcore.CloseSequence(host.sess.Close, host.pumpDone, 5*time.Second, 10*time.Second,
-			host.sess.Terminate, host.sess.Wait, fin, a.after())
-		// take-then-dispose（見 dropHost doc）：先把 host 自 registry 取出——之後
-		// 沒有新讀者能拿到它——才在鎖外處置。identity check 保證不會誤刪同一
-		// WSID 上已換代的新 host；broker 與 socket 槽位都是本 host 自己的，無論
-		// 是否仍在 registry 都由這裡負責回收（槽位歸還讓位給下一次 start）。
-		a.takeHost(host)
+		if host.lease != nil {
+			return host.lease.Finalize(ex)
+		}
+		return nil
+	}
+	waitFn := host.sess.Wait
+	if h := a.hookClaudeWaitExit; h != nil {
+		origWait := waitFn
+		waitFn = func() ports.Exit {
+			return h(host, origWait())
+		}
+	}
+	ex, err := appcore.CloseSequence(host.sess.Close, host.pumpDone, 5*time.Second, 10*time.Second,
+		host.sess.Terminate, waitFn, fin, a.after())
+	if requireConfirmedRelease && err == nil && ex.Exited && ex.CleanupIncomplete {
+		if a.claudeRetryCleanup(host) {
+			ex.CleanupIncomplete = false
+		}
+	}
+	// Distinguish process exit (ex.Exited) from confirmed full resource release:
+	// CleanupIncomplete=true means the supervisor could not confirm process-group
+	// disappearance within its bounded window, so resources are not proven released.
+	confirmedRelease := err == nil && ex.Exited && !ex.CleanupIncomplete
+	if requireConfirmedRelease && !confirmedRelease {
+		a.markPendingParkCleanup(host.wsid, host)
+		switch {
+		case err != nil:
+			return err
+		case !ex.Exited:
+			return errors.New("claude session teardown did not confirm exit")
+		default:
+			return errors.New("claude session teardown cleanup incomplete")
+		}
+	}
+	// take-then-dispose（見 dropHost doc）：先把 host 自 registry 取出——之後
+	// 沒有新讀者能拿到它——才在鎖外處置。identity check 保證不會誤刪同一
+	// WSID 上已換代的新 host；broker 與 socket 槽位都是本 host 自己的，無論
+	// 是否仍在 registry 都由這裡負責回收（槽位歸還讓位給下一次 start）。
+	a.takeHost(host)
+	if confirmedRelease {
+		a.clearPendingParkCleanup(host.wsid, host)
+	} else {
+		a.markPendingParkCleanup(host.wsid, host)
+	}
+	host.disposeOnce.Do(func() {
 		if host.broker != nil {
 			_ = host.broker.Close()
 		}
@@ -328,6 +386,6 @@ func (a *App) claudeTeardown(host *sessionHost) func() error {
 			payload["cleanupIncomplete"] = true
 		}
 		a.emit("session:done", payload)
-		return err
-	}
+	})
+	return err
 }

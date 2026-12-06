@@ -218,7 +218,7 @@ func newTestAppIn(t *testing.T, ws, stateDir string) (*App, *uiCapture) {
 	// newTestAppIn 以同一組 stateDir 重開時，磁碟上既有的 segment 也就跟著
 	// production 的 replay 路徑回來，跨重啟那一維才驗得到。
 	a.openWireSegments(a.lease)
-	a.manager = appcore.New(appcore.Config{Sink: sink, Emit: ui.emitEnv, Index: indexOrNil(idx)})
+	a.manager = appcore.New(appcore.Config{Sink: a.newAdmissionSink(sink), Emit: ui.emitEnv, Index: indexOrNil(idx)})
 	hw, _, _ := auditHighWatermark(a.eventsPath())
 	rs, err := openRestoreStore(filepath.Join(a.stateDir, "restore.json"), hw)
 	if err != nil {

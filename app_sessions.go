@@ -222,10 +222,14 @@ func (a *App) createSessionImpl(provider, taskLabel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if aerr := a.ensureAdmission().AdmitSession(p, w); aerr != nil {
+		return "", errors.Join(aerr, a.manager.AbortCreate(tok))
+	}
 	if err := a.wsReg.Put(wsregistry.Entry{
 		WSID: string(w), Provider: provider, TaskLabel: taskLabel,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		a.ensureAdmission().ReleaseSession(w)
 		return "", errors.Join(a.noteRegistryUncertainErr("create_put", string(w), err),
 			a.manager.AbortCreate(tok))
 	}
@@ -238,6 +242,7 @@ func (a *App) createSessionImpl(provider, taskLabel string) (string, error) {
 			return "", errors.Join(cerr, rerr,
 				fmt.Errorf("app: create degraded, orphan reservation wsid=%s: %w", w, errCreateDegraded))
 		}
+		a.ensureAdmission().ReleaseSession(w)
 		return "", errors.Join(cerr, a.manager.AbortCreate(tok))
 	}
 	return string(w), nil
@@ -636,6 +641,11 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 		taskRunID = trID
 		taskRunSettingsJSON = trCtx.SettingsJSON
 	}
+	contextBytes := len(taskRunSettingsJSON) + len(prompt)
+	promptLogBytes := int64(len(prompt))
+	if err := a.checkPromptTurn(w, contextBytes, promptLogBytes); err != nil {
+		return err
+	}
 	if resume == "" { // 第三輪 P1-3：view 未被 New 清除時自動接續（plan D6 resume 意圖）
 		resume = a.registryResume(w)
 	}
@@ -643,6 +653,12 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 	if err != nil {
 		return err // ErrSessionActive／ErrSubmitActive 原樣回 UI
 	}
+	ticket, err := a.beginPromptTurn(w, contextBytes, promptLogBytes)
+	if err != nil {
+		_ = a.manager.RejectSubmit(w, id)
+		return err
+	}
+	defer ticket.Rollback()
 	if h := a.hookBeforeProviderStart; h != nil { // 測試 barrier：ownership 已取得、provider 未啟動
 		h()
 	}
@@ -664,6 +680,7 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 		aerr := a.manager.AcceptSubmit(w, id, "", prompt)
 		commit(aerr == nil) // 自然結束 goroutine 據此決定走 EndSessionFlow 或直接清理
 		if aerr == nil {    // Accept 成功才 commit（staged candidate；D6）
+			ticket.Commit()
 			a.commitSessionIdentity(w, contract.ProviderClaude, a.hostSessionID(host), taskLabel)
 			if taskRunID != "" && a.taskRunSvc != nil {
 				if berr := a.taskRunSvc.CommitEntryBinding(taskRunID); berr != nil {
@@ -688,6 +705,7 @@ func (a *App) startSession(wsid, prompt, resume, recordCase, taskLabel, approval
 			terr := a.codexTeardown(w, a.hostFor(w)) // 冪等：撤路由＋finalize＋session:done
 			return errors.Join(err, terr)
 		}
+		ticket.Commit()
 		// Accept 成功才 commit（已 tombstone 的 WSID 由 store 在自己的 mutex 內拒絕）
 		a.commitSessionIdentity(w, contract.ProviderCodex, threadID, taskLabel)
 		_ = alreadyEnded // completed 先到：busy 未設，無需額外收尾
@@ -718,6 +736,11 @@ func (a *App) sendMessage(wsid, prompt string) error {
 	if err := a.requireWorkspaceConfirmed("send_message", string(pv), wsid); err != nil {
 		return err
 	}
+	contextBytes := len(prompt)
+	promptLogBytes := int64(len(prompt))
+	if err := a.checkPromptTurn(w, contextBytes, promptLogBytes); err != nil {
+		return err
+	}
 	h := a.hostFor(w)
 	if pv == contract.ProviderClaude {
 		id, err := a.manager.BeginSubmit(w)
@@ -728,11 +751,21 @@ func (a *App) sendMessage(wsid, prompt string) error {
 			_ = a.manager.RejectSubmit(w, id)
 			return errors.New("no active claude session")
 		}
+		ticket, err := a.beginPromptTurn(w, contextBytes, promptLogBytes)
+		if err != nil {
+			_ = a.manager.RejectSubmit(w, id)
+			return err
+		}
+		defer ticket.Rollback()
 		if err := h.sess.Send(prompt); err != nil {
 			_ = a.manager.RejectSubmit(w, id)
 			return err
 		}
-		return a.manager.AcceptSubmit(w, id, a.hostSessionID(h), prompt)
+		if err := a.manager.AcceptSubmit(w, id, a.hostSessionID(h), prompt); err != nil {
+			return err
+		}
+		ticket.Commit()
+		return nil
 	}
 	id, err := a.manager.BeginSubmit(w)
 	if err != nil {
@@ -742,13 +775,23 @@ func (a *App) sendMessage(wsid, prompt string) error {
 		_ = a.manager.RejectSubmit(w, id)
 		return errors.New("no active codex thread")
 	}
+	ticket, err := a.beginPromptTurn(w, contextBytes, promptLogBytes)
+	if err != nil {
+		_ = a.manager.RejectSubmit(w, id)
+		return err
+	}
+	defer ticket.Rollback()
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 	defer cancel()
 	if _, _, err := h.runner.StartTurn(ctx, prompt); err != nil {
 		_ = a.manager.RejectSubmit(w, id)
 		return err
 	}
-	return a.manager.AcceptSubmit(w, id, h.runner.ThreadID(), prompt)
+	if err := a.manager.AcceptSubmit(w, id, h.runner.ThreadID(), prompt); err != nil {
+		return err
+	}
+	ticket.Commit()
+	return nil
 }
 
 // EndSession：Wails binding 的固定形狀——開交易 → defer 收尾 → 呼叫實作。
@@ -956,6 +999,9 @@ func (a *App) removeSession(wsid string) error {
 
 	a.removeStep("teardown")
 	tearErr := a.endSessionFlowForWSID(w, p)
+	if tearErr == nil {
+		tearErr = a.drainPendingParkCleanup(w, p)
+	}
 
 	a.removeStep("lease_finalize")
 
@@ -991,6 +1037,7 @@ func (a *App) removeSession(wsid string) error {
 	if err := a.manager.RemoveSession(w); err != nil {
 		return fmt.Errorf("app: remove session %s: 已 tombstone 但釋放名額失敗：%w", wsid, err)
 	}
+	a.ensureAdmission().ReleaseSession(w)
 
 	return nil
 }

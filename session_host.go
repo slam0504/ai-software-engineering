@@ -59,13 +59,14 @@ type sessionHost struct {
 	// 已知預算：approval-0.sock（15 bytes）比 M3b 之前的 approval.sock（13 bytes）
 	// 長 2 bytes，因此 stateDir 的可用長度約 88 bytes。這個修正把檔名從 40 bytes
 	// 壓回 15，但沒有徹底消除這個維度——極深的 workspace 路徑仍可能撐破上限。
-	sockPath   string
-	sockIndex  int    // reserveSockIndex 配到的槽位（-1 = 未配置）
-	mcpPath    string // per-WSID MCP config（普通檔案，不受 sun_path 限制）
-	broker     *approval.Broker
-	pumpDone   <-chan struct{}
-	teardownFn func() error
-	lease      *appcore.RecordingLease
+	sockPath    string
+	sockIndex   int    // reserveSockIndex 配到的槽位（-1 = 未配置）
+	mcpPath     string // per-WSID MCP config（普通檔案，不受 sun_path 限制）
+	broker      *approval.Broker
+	pumpDone    <-chan struct{}
+	teardownFn  func() error
+	lease       *appcore.RecordingLease
+	disposeOnce sync.Once
 
 	// ---- Codex 側（Task 9）----
 	//

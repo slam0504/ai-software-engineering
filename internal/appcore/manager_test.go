@@ -1496,3 +1496,61 @@ func TestFreezeTurnsMonotonicAndUnknownWSID(t *testing.T) {
 		}
 	})
 }
+
+func TestManagerBeginIdleParkSessionAtomicChecks(t *testing.T) {
+	m, _, _ := newTestManager(t, &memSink{})
+	p := contract.ProviderClaude
+	w := m.w(p)
+
+	// 1. Idle slot returns ErrNoSession.
+	if _, err := m.BeginIdleParkSession(w); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("idle slot BeginIdleParkSession = %v, want ErrNoSession", err)
+	}
+
+	// 2. Active slot with pending submission returns ErrSubmitActive.
+	id, err := m.BeginNewSessionSubmit(p, "task-park")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BeginIdleParkSession(w); !errors.Is(err, ErrStartInProgress) {
+		t.Fatalf("starting slot BeginIdleParkSession = %v, want ErrStartInProgress", err)
+	}
+	if err := m.AcceptSubmit(p, id, "s1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Active slot with in-flight turn (StateWaiting) atomically rejects with ErrProviderBusy.
+	if _, err := m.BeginIdleParkSession(w); !errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("in-flight turn BeginIdleParkSession = %v, want ErrProviderBusy", err)
+	}
+	if !m.SessionActive(p) {
+		t.Fatal("slot must remain active after ErrProviderBusy")
+	}
+
+	// 4. After turn settles to StateDone, BeginIdleParkSession succeeds and blocks concurrent BeginSubmit.
+	m.Emit(contract.Event{Provider: p, Kind: contract.KindResult, Raw: []byte("{}")})
+	subID, err := m.BeginSubmit(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.BeginIdleParkSession(w); !errors.Is(err, ErrSubmitActive) {
+		t.Fatalf("active submission BeginIdleParkSession = %v, want ErrSubmitActive", err)
+	}
+	if err := m.RejectSubmit(p, subID); err != nil {
+		t.Fatal(err)
+	}
+
+	tok, err := m.BeginIdleParkSession(w)
+	if err != nil {
+		t.Fatalf("settled idle slot BeginIdleParkSession failed: %v", err)
+	}
+	if _, err := m.BeginSubmit(p); !errors.Is(err, ErrEndInProgress) {
+		t.Fatalf("BeginSubmit during ending must return ErrEndInProgress, got %v", err)
+	}
+	if err := m.Manager.CancelEndSession(w, tok); err != nil {
+		t.Fatal(err)
+	}
+	if !m.SessionActive(p) {
+		t.Fatal("slot must return to active after CancelEndSession")
+	}
+}

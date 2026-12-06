@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slam0504/sdlc-workbench/internal/contract"
 	"github.com/slam0504/sdlc-workbench/internal/ports"
 )
 
@@ -83,5 +84,51 @@ func TestCloseSequenceReturnsPortsExit(t *testing.T) {
 		func(ports.Exit) error { return nil }, RealAfter)
 	if err != nil || got != want {
 		t.Fatalf("回傳契約不得改變：%+v %v", got, err)
+	}
+}
+
+func TestIdleParkFlowTeardownFailureCancelsEndingAndRetries(t *testing.T) {
+	m, _, _ := newTestManager(t, &memSink{})
+	p := contract.ProviderClaude
+	w := m.w(p)
+
+	id, err := m.BeginNewSessionSubmit(p, "task-idle-retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AcceptSubmit(p, id, "s1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	m.Emit(contract.Event{Provider: p, Kind: contract.KindResult, Raw: []byte("{}")})
+
+	tearCalls := 0
+	failErr := errors.New("teardown unquiesced")
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := IdleParkFlow(m.Manager, w, nil, func() error {
+			tearCalls++
+			return failErr
+		})
+		if !errors.Is(err, failErr) {
+			t.Fatalf("attempt %d: expected failErr, got %v", attempt, err)
+		}
+		if tearCalls != attempt {
+			t.Fatalf("attempt %d: expected tearCalls=%d, got %d", attempt, attempt, tearCalls)
+		}
+		if !m.IsActive(w) {
+			t.Fatalf("attempt %d: failed teardown must restore active phase, not idle", attempt)
+		}
+	}
+
+	if err := IdleParkFlow(m.Manager, w, nil, func() error {
+		tearCalls++
+		return nil
+	}); err != nil {
+		t.Fatalf("attempt 3 expected success, got %v", err)
+	}
+	if tearCalls != 3 {
+		t.Fatalf("expected 3 teardown attempts, got %d", tearCalls)
+	}
+	if m.IsActive(w) {
+		t.Fatal("successful IdleParkFlow must transition slot to idle")
 	}
 }

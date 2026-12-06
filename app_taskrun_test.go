@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/slam0504/sdlc-workbench/internal/appcore"
 	"github.com/slam0504/sdlc-workbench/internal/audit"
@@ -21,7 +24,10 @@ import (
 	"github.com/slam0504/sdlc-workbench/internal/forge"
 	"github.com/slam0504/sdlc-workbench/internal/gate"
 	"github.com/slam0504/sdlc-workbench/internal/gatepolicy"
+	"github.com/slam0504/sdlc-workbench/internal/ports"
+	"github.com/slam0504/sdlc-workbench/internal/recorder"
 	"github.com/slam0504/sdlc-workbench/internal/taskrun"
+	"github.com/slam0504/sdlc-workbench/internal/wirelog"
 	"github.com/slam0504/sdlc-workbench/internal/wsregistry"
 )
 
@@ -1534,4 +1540,1738 @@ func TestAuditWriterDoesNotFallbackOnPartialWriteIOError_D2a(t *testing.T) {
 			t.Fatalf("line 4 expected direct_json passthrough, got: %s", lines[3])
 		}
 	})
+}
+
+// ---- D4 Admission Status & App Integration ----
+
+func TestAdmissionStatus_D4(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+
+	a.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 2,
+		MaxConcurrentEvidenceRuns:     1,
+		MaxContextBytes:               64 * 1024,
+		MaxLogBytes:                   1024 * 1024,
+		Clock:                         func() time.Time { return time.Unix(1700000000, 0).UTC() },
+	})
+
+	w1, err := a.CreateSession("claude", "s1")
+	if err != nil {
+		t.Fatalf("CreateSession #1: %v", err)
+	}
+	w2, err := a.CreateSession("claude", "s2")
+	if err != nil {
+		t.Fatalf("CreateSession #2: %v", err)
+	}
+	if _, err := a.CreateSession("claude", "s3"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+		t.Fatalf("expected ErrAdmissionRejected on 3rd session over cap 2, got %v", err)
+	}
+
+	snap, err := a.AdmissionStatus()
+	if err != nil {
+		t.Fatalf("AdmissionStatus: %v", err)
+	}
+	if snap.ActiveByProvider["claude"] != 2 || snap.ActiveEvidenceSlots != 0 {
+		t.Fatalf("unexpected AdmissionStatus after 2 creates: %+v", snap)
+	}
+
+	slot, err := a.admission.AcquireEvidenceSlot()
+	if err != nil {
+		t.Fatalf("AcquireEvidenceSlot: %v", err)
+	}
+	snapBusy, err := a.AdmissionStatus()
+	if err != nil || snapBusy.ActiveEvidenceSlots != 1 {
+		t.Fatalf("expected ActiveEvidenceSlots=1 while held, got %+v err=%v", snapBusy, err)
+	}
+	if _, err := a.RunImplementationEvidence("01ARZ3NDEKTSV4RRFFQ69G5FAV", "HEAD"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+		t.Fatalf("expected ErrAdmissionRejected when evidence slots saturated, got %v", err)
+	}
+	slot.Release()
+
+	snapReleased, err := a.AdmissionStatus()
+	if err != nil || snapReleased.ActiveEvidenceSlots != 0 {
+		t.Fatalf("expected ActiveEvidenceSlots=0 after Release, got %+v err=%v", snapReleased, err)
+	}
+
+	_ = a.RemoveSession(w1)
+	_ = a.RemoveSession(w2)
+	snapEmpty, err := a.AdmissionStatus()
+	if err != nil || snapEmpty.ActiveByProvider["claude"] != 0 {
+		t.Fatalf("expected 0 active claude sessions after RemoveSession, got %+v err=%v", snapEmpty, err)
+	}
+}
+
+func TestAdmissionAppIntegrationBoundaries_D4(t *testing.T) {
+	t.Run("create_rollback_releases_admission_slot", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		a.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+		})
+
+		a.hookForceCommitCreateError = errors.New("injected commitCreate failure")
+		if _, err := a.CreateSession("claude", "fail-commit"); err == nil {
+			t.Fatal("expected CreateSession to fail on injected commitCreate error")
+		}
+		a.hookForceCommitCreateError = nil
+
+		snap, err := a.AdmissionStatus()
+		if err != nil || snap.ActiveByProvider["claude"] != 0 {
+			t.Fatalf("failed CreateSession must release admission slot, got snap=%+v err=%v", snap, err)
+		}
+
+		// Subsequent CreateSession succeeds using the released slot.
+		w, err := a.CreateSession("claude", "ok-after-rollback")
+		if err != nil {
+			t.Fatalf("CreateSession after rollback failed: %v", err)
+		}
+		_ = a.RemoveSession(w)
+	})
+
+	t.Run("context_log_and_idle_parking_bounds", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+		a.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               16,
+			MaxLogBytes:                   20,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w1, err := a.CreateSession("claude", "s1")
+		if err != nil {
+			t.Fatalf("CreateSession s1: %v", err)
+		}
+
+		// Oversized prompt in StartSession and SendMessage must be rejected by CheckContextBytes.
+		if err := a.StartSession(w1, strings.Repeat("x", 17), "", "", "", ""); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("StartSession oversized prompt must fail with ErrAdmissionRejected, got %v", err)
+		}
+		if err := a.SendMessage(w1, strings.Repeat("y", 17)); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("SendMessage oversized prompt must fail with ErrAdmissionRejected, got %v", err)
+		}
+
+		// Park s1 via idle timeout, then admit s2 using freed active slot.
+		now = now.Add(6 * time.Minute)
+		parked := a.admission.ParkIdle()
+		if len(parked) != 1 || string(parked[0]) != w1 {
+			t.Fatalf("expected [%s] parked, got %v", w1, parked)
+		}
+		w2, err := a.CreateSession("claude", "s2")
+		if err != nil {
+			t.Fatalf("CreateSession s2 while s1 parked: %v", err)
+		}
+
+		// Waking parked s1 via StartSession/SendMessage while active cap (1) is occupied by s2 must reject.
+		if err := a.StartSession(w1, "hi", "", "", "", ""); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("StartSession on parked s1 at cap must reject, got %v", err)
+		}
+		if err := a.SendMessage(w1, "hi"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("SendMessage on parked s1 at cap must reject, got %v", err)
+		}
+
+		// Release s2, then verify failed SendMessage (no active host) does NOT wake parked s1 or consume log budget,
+		// and log-check rejection also leaves s1 parked.
+		if err := a.RemoveSession(w2); err != nil {
+			t.Fatalf("RemoveSession s2: %v", err)
+		}
+		if err := a.SendMessage(w1, strings.Repeat("b", 21)); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("oversized log SendMessage (21 > 20) must reject, got %v", err)
+		}
+		if st, ok := a.admission.SessionState(appcore.WSID(w1)); !ok || st != appcore.AdmissionSessionParked {
+			t.Fatalf("log-check rejection must not wake parked s1, got state=%q ok=%v", st, ok)
+		}
+		for range 3 {
+			err := a.SendMessage(w1, strings.Repeat("a", 12))
+			if err == nil || errors.Is(err, appcore.ErrAdmissionRejected) {
+				t.Fatalf("expected non-admission error (no active claude session), got %v", err)
+			}
+			if st, ok := a.admission.SessionState(appcore.WSID(w1)); !ok || st != appcore.AdmissionSessionParked {
+				t.Fatalf("failed SendMessage without active host must not wake parked s1, got state=%q ok=%v", st, ok)
+			}
+			if used, _ := a.admission.SessionLogBytes(appcore.WSID(w1)); used != 0 {
+				t.Fatalf("failed SendMessage must not consume log budget, got %d", used)
+			}
+		}
+	})
+
+	t.Run("run_evidence_slot_saturation_and_restore_admits", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		a.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+			MaxConcurrentEvidenceRuns:     1,
+		})
+
+		slot, err := a.admission.AcquireEvidenceSlot()
+		if err != nil {
+			t.Fatalf("AcquireEvidenceSlot: %v", err)
+		}
+		if _, err := a.RunEvidence("G2-1", "P1", "T1", "HEAD", "expected_red", ""); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("RunEvidence must reject when evidence slots saturated, got %v", err)
+		}
+		slot.Release()
+
+		// Create one session, reset manager/admission, and verify loadSessionRegistry admits restored session.
+		a2, ui2 := newTestAppTaskRun(t)
+		a2.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+		})
+		w1, err := a2.CreateSession("claude", "persist-me")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		a2.admission = appcore.NewAdmissionController(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+		})
+		a2.manager = appcore.New(appcore.Config{Sink: nullSink{}, Emit: ui2.emitEnv})
+		if _, err := a2.loadSessionRegistry(); err != nil {
+			t.Fatalf("loadSessionRegistry: %v", err)
+		}
+		snap, err := a2.AdmissionStatus()
+		if err != nil || snap.ActiveByProvider["claude"] != 1 {
+			t.Fatalf("loadSessionRegistry must admit restored session %s, got snap=%+v err=%v", w1, snap, err)
+		}
+		if _, err := a2.CreateSession("claude", "over-cap-after-restore"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected ErrAdmissionRejected after restore filled cap 1, got %v", err)
+		}
+	})
+}
+
+func TestAdmissionFailedSendDoesNotWakeOrExhaustBudget_D4(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+	now := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+	a.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 1,
+		IdleTimeout:                   5 * time.Minute,
+		MaxContextBytes:               64,
+		MaxLogBytes:                   20,
+		Clock:                         func() time.Time { return now },
+	})
+
+	w1, err := a.CreateSession("claude", "park-retry")
+	if err != nil {
+		t.Fatalf("CreateSession w1: %v", err)
+	}
+	now = now.Add(6 * time.Minute)
+	if parked := a.admission.ParkIdle(); len(parked) != 1 || string(parked[0]) != w1 {
+		t.Fatalf("expected [%s] parked, got %v", w1, parked)
+	}
+
+	// Failed StartSession (missing claude CLI binary) must roll back wake & budget across retries.
+	for range 4 {
+		err := a.StartSession(w1, strings.Repeat("p", 12), "", "", "", "")
+		if err == nil || errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected non-admission start failure, got %v", err)
+		}
+		if st, _ := a.admission.SessionState(appcore.WSID(w1)); st != appcore.AdmissionSessionParked {
+			t.Fatalf("failed StartSession must leave %s parked, got %q", w1, st)
+		}
+		if used, _ := a.admission.SessionLogBytes(appcore.WSID(w1)); used != 0 {
+			t.Fatalf("failed StartSession must not consume log budget, got %d", used)
+		}
+	}
+
+	// Concurrent StartSession race on parked w1 with missing CLI binary leaves admission clean.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = a.StartSession(w1, "hello", "", "", "", "")
+		}()
+	}
+	wg.Wait()
+	if st, _ := a.admission.SessionState(appcore.WSID(w1)); st != appcore.AdmissionSessionParked {
+		t.Fatalf("concurrent failed StartSession must keep %s parked, got %q", w1, st)
+	}
+	if used, _ := a.admission.SessionLogBytes(appcore.WSID(w1)); used != 0 {
+		t.Fatalf("concurrent failed StartSession must not consume log budget, got %d", used)
+	}
+}
+
+func TestAdmissionStartSessionAndResumeTaskRunFullContextConsistency_D4(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+	_, _, settingsJSON := setupTaskRunApprovedUpstream(t, a, "P1")
+	writeMultiTurnClaude(t, a)
+
+	res, err := a.StartTaskRunSession(TaskRunCreateSpecDTO{
+		PlanID: "P1",
+		TaskID: "T1",
+		Prompt: "ok",
+	})
+	if err != nil {
+		t.Fatalf("StartTaskRunSession: %v", err)
+	}
+	t.Cleanup(func() { _ = a.EndSession(res.WSID) })
+	waitTurnSettled(t, a, appcore.WSID(res.WSID))
+	if err := a.EndSession(res.WSID); err != nil {
+		t.Fatalf("EndSession: %v", err)
+	}
+
+	// Set MaxContextBytes larger than small prompt ("hi"=2), smaller than len(settingsJSON)+2.
+	if len(settingsJSON) <= 10 {
+		t.Fatalf("expected non-trivial settingsJSON, got %q", settingsJSON)
+	}
+	a.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 2,
+		MaxContextBytes:               len(settingsJSON) - 1,
+		MaxLogBytes:                   1024 * 1024,
+	})
+	if err := a.admission.AdmitSession(contract.ProviderClaude, appcore.WSID(res.WSID)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ResumeTaskRunSession(res.WSID, "hi", ""); !errors.Is(err, appcore.ErrAdmissionRejected) {
+		t.Fatalf("ResumeTaskRunSession must reject full TaskRun context > MaxContextBytes, got %v", err)
+	}
+	if err := a.StartSession(res.WSID, "hi", "", "", "P1/T1", ""); !errors.Is(err, appcore.ErrAdmissionRejected) {
+		t.Fatalf("StartSession must also reject full TaskRun context > MaxContextBytes, got %v", err)
+	}
+}
+
+func TestAdmissionLoadSessionRegistryEnforcesCapAndCompensates_D4(t *testing.T) {
+	t.Run("rejects_over_cap_without_untracked_sessions", func(t *testing.T) {
+		a, ui := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		if _, err := a.CreateSession("claude", "s1"); err != nil {
+			t.Fatalf("CreateSession s1: %v", err)
+		}
+		if _, err := a.CreateSession("claude", "s2"); err != nil {
+			t.Fatalf("CreateSession s2: %v", err)
+		}
+
+		// Simulate restart with cap=1 while registry holds 2 live claude sessions.
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+		})
+		a.manager = appcore.New(appcore.Config{Sink: a.newAdmissionSink(nullSink{}), Emit: ui.emitEnv})
+		a.wsReg = nil
+
+		_, err := a.loadSessionRegistry()
+		if !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected ErrAdmissionRejected when restoring 2 sessions at cap=1, got %v", err)
+		}
+		if got := a.manager.SlotCount(contract.ProviderClaude); got != 0 {
+			t.Fatalf("Manager must have 0 restored slots on rejection (no untracked sessions), got %d", got)
+		}
+		snap, serr := a.AdmissionStatus()
+		if serr != nil || snap.ActiveByProvider["claude"] != 0 {
+			t.Fatalf("AdmissionController must have 0 tracked sessions on rejection, got snap=%+v err=%v", snap, serr)
+		}
+		rawAudit, rerr := os.ReadFile(filepath.Join(a.stateDir, "audit.jsonl"))
+		if rerr != nil || !strings.Contains(string(rawAudit), "session_registry_admission_rejected") {
+			t.Fatalf("expected session_registry_admission_rejected audit entry, err=%v audit=%s", rerr, rawAudit)
+		}
+	})
+
+	t.Run("compensates_release_when_restore_dormant_fails", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		w1, err := a.CreateSession("claude", "s1")
+		if err != nil {
+			t.Fatalf("CreateSession s1: %v", err)
+		}
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+		})
+		_ = a.manager.Close() // Force RestoreDormant to fail with ErrClosed.
+
+		if _, err := a.loadSessionRegistry(); err == nil {
+			t.Fatal("expected loadSessionRegistry to fail when manager is closed")
+		}
+		if _, tracked := a.admission.SessionState(appcore.WSID(w1)); tracked {
+			t.Fatalf("failed RestoreDormant must compensate via ReleaseSession for %s", w1)
+		}
+	})
+}
+
+func TestAdmissionTaskRunRollbackPreservesTrackingOnRemoveFailure_D4(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+	enableAudit(t, a)
+	a.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 1,
+	})
+
+	wsid, err := a.createSessionImpl(string(contract.ProviderClaude), "P1/T1")
+	if err != nil {
+		t.Fatalf("createSessionImpl: %v", err)
+	}
+	w := appcore.WSID(wsid)
+	// Move slot out of idle so manager.RemoveSession fails with ErrSessionNotIdle.
+	if _, err := a.manager.BeginNewSessionSubmit(w, "P1/T1"); err != nil {
+		t.Fatalf("BeginNewSessionSubmit: %v", err)
+	}
+
+	rbErr := a.rollbackTaskRunWSID(w, "TR-ROLLBACK-1")
+	if !errors.Is(rbErr, appcore.ErrSessionNotIdle) {
+		t.Fatalf("expected ErrSessionNotIdle from rollbackTaskRunWSID, got %v", rbErr)
+	}
+	if _, tracked := a.admission.SessionState(w); !tracked {
+		t.Fatalf("admission must retain tracking for %s when manager.RemoveSession fails", w)
+	}
+	if _, err := a.CreateSession("claude", "must-still-respect-cap"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+		t.Fatalf("retained slot must still count toward cap 1, got %v", err)
+	}
+	rawAudit, rerr := os.ReadFile(filepath.Join(a.stateDir, "audit.jsonl"))
+	if rerr != nil || !strings.Contains(string(rawAudit), "taskrun_rollback_remove_failed") {
+		t.Fatalf("expected taskrun_rollback_remove_failed audit entry, err=%v audit=%s", rerr, rawAudit)
+	}
+}
+
+func TestAdmissionRealLogVolumeAndStartTaskRunInitialLogCheck_D4(t *testing.T) {
+	t.Run("small_prompt_large_provider_output_blocks_next_turn", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024,
+		})
+
+		// Fake multi-turn Claude CLI that emits multiple large >1500 byte assistant messages.
+		largeText := strings.Repeat("Z", 1600)
+		bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-large-log"}'
+for i in 1 2 3 4 5; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}'
+done
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while IFS= read -r line; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+  echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+done
+`, largeText)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := a.CreateSession("claude", "large-log")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() { _ = a.EndSession(w) })
+
+		if err := a.StartSession(w, "hi", "", "claude-large-log", "large-log", ""); err != nil {
+			t.Fatalf("StartSession small prompt: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		used, ok := a.admission.SessionLogBytes(appcore.WSID(w))
+		if !ok || used > 1024 {
+			t.Fatalf("expected bounded log bytes <= 1024, got used=%d ok=%v", used, ok)
+		}
+		if !a.admission.SessionLogExceeded(appcore.WSID(w)) {
+			t.Fatal("expected SessionLogExceeded == true after oversized output")
+		}
+		recStat1, err := os.Stat(filepath.Join(a.stateDir, "recordings", "claude-large-log.ndjson"))
+		if err != nil {
+			t.Fatalf("stat recording: %v", err)
+		}
+		evStat1, err := os.Stat(filepath.Join(a.stateDir, "events.jsonl"))
+		if err != nil {
+			t.Fatalf("stat events.jsonl: %v", err)
+		}
+		if recStat1.Size() == 0 || evStat1.Size() == 0 {
+			t.Fatalf("expected initial small output to be written before limit, got rec=%d events=%d",
+				recStat1.Size(), evStat1.Size())
+		}
+		// events.jsonl may exceed MaxLogBytes by at most one small terminal state_change
+		// envelope (~200 bytes) so replayindex closes the turn cleanly.
+		if recStat1.Size() > 1024 || evStat1.Size() > 1024+512 {
+			t.Fatalf("expected bounded recording (<=1024) and events sizes (<=1536), got rec=%d events=%d",
+				recStat1.Size(), evStat1.Size())
+		}
+
+		// Emitting additional oversized events must NOT grow events.jsonl on disk.
+		for range 5 {
+			_ = a.manager.Emit(appcore.WSID(w), contract.Event{
+				Provider: contract.ProviderClaude,
+				Kind:     contract.KindMessage,
+				Role:     "assistant",
+				Text:     largeText,
+				Raw:      []byte(`{"type":"assistant","text":"` + largeText + `"}`),
+			})
+		}
+		evStat2, err := os.Stat(filepath.Join(a.stateDir, "events.jsonl"))
+		if err != nil {
+			t.Fatalf("stat events.jsonl after extra writes: %v", err)
+		}
+		if evStat2.Size() != evStat1.Size() {
+			t.Fatalf("events.jsonl must stop growing once MaxLogBytes exceeded: before=%d after=%d",
+				evStat1.Size(), evStat2.Size())
+		}
+
+		if err := a.SendMessage(w, "ok"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("subsequent tiny turn must be rejected after log volume exceeded, got %v", err)
+		}
+		rawAudit, rerr := os.ReadFile(filepath.Join(a.stateDir, "audit.jsonl"))
+		if rerr != nil || !strings.Contains(string(rawAudit), "admission_log_limit_exceeded") {
+			t.Fatalf("expected admission_log_limit_exceeded audit entry, err=%v audit=%s", rerr, rawAudit)
+		}
+	})
+
+	t.Run("wire_log_stops_growing_after_exceeding_max_log_bytes", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   512,
+		})
+
+		w, err := a.CreateSession("codex", "wire-bounded")
+		if err != nil {
+			t.Fatalf("CreateSession codex: %v", err)
+		}
+		gen, err := a.newWireGeneration()
+		if err != nil {
+			t.Fatalf("newWireGeneration: %v", err)
+		}
+		t.Cleanup(func() { _ = gen.Finalize(recorder.Meta{Provider: "codex"}) })
+
+		a.mu.Lock()
+		if a.codexThreadWSID == nil {
+			a.codexThreadWSID = map[string]appcore.WSID{}
+		}
+		a.codexThreadWSID["thread-bounded"] = appcore.WSID(w)
+		a.mu.Unlock()
+
+		smallFrame := []byte(`{"method":"item/delta","params":{"threadId":"thread-bounded","text":"hi"}}`)
+		if err := gen.Line(wirelog.DirServerToClient, smallFrame); err != nil {
+			t.Fatalf("initial wire frame: %v", err)
+		}
+		wirePath := filepath.Join(a.wireLogDir(), gen.ID()+".jsonl")
+		statBefore, err := os.Stat(wirePath)
+		if err != nil {
+			t.Fatalf("stat wire log: %v", err)
+		}
+
+		largeFrame := []byte(fmt.Sprintf(`{"method":"item/delta","params":{"threadId":"thread-bounded","text":"%s"}}`, strings.Repeat("W", 900)))
+		for i := range 5 {
+			if err := gen.Line(wirelog.DirServerToClient, largeFrame); err != nil {
+				t.Fatalf("suppressed wire frame #%d returned error: %v", i, err)
+			}
+		}
+		statAfter, err := os.Stat(wirePath)
+		if err != nil {
+			t.Fatalf("stat wire log after oversized frames: %v", err)
+		}
+		if statAfter.Size() != statBefore.Size() {
+			t.Fatalf("wire log must stop growing after MaxLogBytes exceeded: before=%d after=%d",
+				statBefore.Size(), statAfter.Size())
+		}
+		if !a.admission.SessionLogExceeded(appcore.WSID(w)) {
+			t.Fatal("expected SessionLogExceeded == true for codex wire log")
+		}
+		rawAudit, rerr := os.ReadFile(filepath.Join(a.stateDir, "audit.jsonl"))
+		if rerr != nil || !strings.Contains(string(rawAudit), "admission_log_limit_exceeded") {
+			t.Fatalf("expected admission_log_limit_exceeded audit entry for wire log, err=%v audit=%s", rerr, rawAudit)
+		}
+	})
+
+	t.Run("start_taskrun_session_enforces_initial_log_limit", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		_, _, _ = setupTaskRunApprovedUpstream(t, a, "P1")
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   10,
+		})
+
+		_, err := a.StartTaskRunSession(TaskRunCreateSpecDTO{
+			PlanID: "P1",
+			TaskID: "T1",
+			Prompt: strings.Repeat("x", 20),
+		})
+		if !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("StartTaskRunSession must check initial log limit, got %v", err)
+		}
+		snap, serr := a.AdmissionStatus()
+		if serr != nil || snap.ActiveByProvider["claude"] != 0 {
+			t.Fatalf("rejected StartTaskRunSession must not leak session slot, got snap=%+v err=%v", snap, serr)
+		}
+	})
+}
+
+func TestAdmissionLifecycleSweepParkAndUsageWarnings_D4(t *testing.T) {
+	a, ui := newTestAppTaskRun(t)
+	enableAudit(t, a)
+	writeMultiTurnClaude(t, a)
+
+	now := time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC)
+	a.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 2,
+		IdleTimeout:                   5 * time.Minute,
+		CPUWarnPercent:                80.0,
+		RSSWarnBytes:                  512 * 1024 * 1024,
+		MaxContextBytes:               64 * 1024,
+		MaxLogBytes:                   1024 * 1024,
+		Clock:                         func() time.Time { return now },
+	})
+	a.setUsageSampler(func() appcore.UsageReading {
+		return appcore.UsageReading{
+			CPUPercent: 25.0,
+			CPUStatus:  appcore.MetricKnown,
+			RSSBytes:   128 * 1024 * 1024,
+			RSSStatus:  appcore.MetricKnown,
+			Source:     "test_sampler",
+		}
+	})
+
+	w, err := a.CreateSession("claude", "idle-park-live")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := a.StartSession(w, "hi", "", "", "idle-park-live", ""); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	waitTurnSettled(t, a, appcore.WSID(w))
+	if a.hostFor(appcore.WSID(w)) == nil {
+		t.Fatal("expected live host prior to idle parking")
+	}
+
+	// Advance deterministic clock past IdleTimeout and trigger AdmissionStatus sweep.
+	now = now.Add(6 * time.Minute)
+	snap, err := a.AdmissionStatus()
+	if err != nil {
+		t.Fatalf("AdmissionStatus: %v", err)
+	}
+	if snap.ParkedByProvider["claude"] != 1 || snap.ActiveByProvider["claude"] != 0 {
+		t.Fatalf("expected 1 parked and 0 active claude session, got %+v", snap)
+	}
+	if a.hostFor(appcore.WSID(w)) != nil {
+		t.Fatal("expected OnPark to suspend idle live host")
+	}
+	if parkedEvents := ui.find("admission:session-parked"); len(parkedEvents) != 1 {
+		t.Fatalf("expected 1 admission:session-parked UI event, got %d", len(parkedEvents))
+	}
+
+	// Inject high CPU/RSS usage sample and verify watermark warnings & LastUsage reflection.
+	a.setUsageSampler(func() appcore.UsageReading {
+		return appcore.UsageReading{
+			CPUPercent: 91.5,
+			CPUStatus:  appcore.MetricKnown,
+			RSSBytes:   700 * 1024 * 1024,
+			RSSStatus:  appcore.MetricPartial,
+			Source:     "test_sampler",
+		}
+	})
+	snapWarn, err := a.AdmissionStatus()
+	if err != nil {
+		t.Fatalf("AdmissionStatus after high usage: %v", err)
+	}
+	if snapWarn.LastUsage == nil || len(snapWarn.LastUsage.Warnings) != 2 {
+		t.Fatalf("expected 2 usage warnings in LastUsage, got %+v", snapWarn.LastUsage)
+	}
+	if warnEvents := ui.find("admission:usage-warning"); len(warnEvents) != 1 {
+		t.Fatalf("expected 1 admission:usage-warning UI event, got %d", len(warnEvents))
+	}
+	rawAudit, rerr := os.ReadFile(filepath.Join(a.stateDir, "audit.jsonl"))
+	if rerr != nil || !strings.Contains(string(rawAudit), "admission_session_parked") || !strings.Contains(string(rawAudit), "admission_usage_warning") {
+		t.Fatalf("expected admission_session_parked and admission_usage_warning in audit.jsonl, err=%v audit=%s", rerr, rawAudit)
+	}
+
+	// Lifecycle-managed monitor starts and stops cleanly on shutdown without leaking goroutines.
+	a.startAdmissionMonitor(5 * time.Millisecond)
+	a.stopAdmissionMonitor()
+}
+
+func TestAdmissionIdleParkSafetyBusyFailureAndRace_D4(t *testing.T) {
+	t.Run("long_busy_turn_retains_active_cap_then_parks_after_finish", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		now := time.Date(2026, 12, 6, 3, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		// Fake Claude CLI that emits init and waits on stdin until a line arrives before finishing turn 1.
+		bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := `#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-busy-long"}'
+while IFS= read -r line; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+  echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+done
+`
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := a.CreateSession("claude", "long-busy")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() { _ = a.EndSession(w) })
+
+		if err := a.StartSession(w, "slow turn", "", "", "long-busy", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitFor(t, "turn enters in-flight waiting state", func() bool {
+			st, serr := a.manager.State(appcore.WSID(w))
+			return serr == nil && st == contract.StateWaiting
+		})
+
+		// Advance clock well past IdleTimeout with no tracked log writes while turnInFlight == true.
+		now = now.Add(10 * time.Minute)
+		snapBusy, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("AdmissionStatus while busy: %v", err)
+		}
+		if snapBusy.ActiveByProvider["claude"] != 1 || snapBusy.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("busy turn must retain active slot and not park, got %+v", snapBusy)
+		}
+		if a.hostFor(appcore.WSID(w)) == nil {
+			t.Fatal("busy session host must not be suspended")
+		}
+		if _, err := a.CreateSession("claude", "must-reject-while-busy"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected ErrAdmissionRejected while busy session holds cap 1, got %v", err)
+		}
+
+		// Finish turn (send line directly to fake CLI stdin) and verify next sweep after idle timeout suspends cleanly.
+		host := a.hostFor(appcore.WSID(w))
+		if err := host.sess.Send("release"); err != nil {
+			t.Fatalf("release busy CLI: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		now = now.Add(6 * time.Minute)
+		snapIdle, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("AdmissionStatus after turn settled: %v", err)
+		}
+		if snapIdle.ActiveByProvider["claude"] != 0 || snapIdle.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("settled idle session must park on retry sweep, got %+v", snapIdle)
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("expected settled idle host to be suspended")
+		}
+	})
+
+	t.Run("suspend_failure_preserves_active_slot_then_retry_succeeds", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		writeMultiTurnClaude(t, a)
+
+		now := time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "suspend-fail")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() { _ = a.EndSession(w) })
+
+		if err := a.StartSession(w, "hi", "", "", "suspend-fail", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		a.hookBeforeIdleParkSuspend = func(wsid appcore.WSID) error {
+			return errors.New("injected suspend failure")
+		}
+		now = now.Add(6 * time.Minute)
+		snapFail, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("AdmissionStatus on failed suspend: %v", err)
+		}
+		if snapFail.ActiveByProvider["claude"] != 1 || snapFail.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("failed suspend must preserve active cap and not park, got %+v", snapFail)
+		}
+		if a.hostFor(appcore.WSID(w)) == nil {
+			t.Fatal("failed suspend must keep live host")
+		}
+		if _, err := a.CreateSession("claude", "must-still-reject"); !errors.Is(err, appcore.ErrAdmissionRejected) {
+			t.Fatalf("cap must remain occupied after failed suspend, got %v", err)
+		}
+
+		// Clear failure and retry sweep: now suspend succeeds and active cap is released.
+		a.hookBeforeIdleParkSuspend = nil
+		snapRetry, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("AdmissionStatus on retry suspend: %v", err)
+		}
+		if snapRetry.ActiveByProvider["claude"] != 0 || snapRetry.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("retry suspend must park session and release cap, got %+v", snapRetry)
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("retry suspend must tear down idle host")
+		}
+		if _, err := a.CreateSession("claude", "admitted-after-retry"); err != nil {
+			t.Fatalf("CreateSession after successful retry park failed: %v", err)
+		}
+	})
+
+	t.Run("new_submission_after_idle_check_before_suspend_lock_not_terminated", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		writeMultiTurnClaude(t, a)
+
+		now := time.Date(2026, 12, 6, 5, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 2,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "race-send")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() { _ = a.EndSession(w) })
+
+		if err := a.StartSession(w, "turn 1", "", "", "race-send", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		now = now.Add(6 * time.Minute)
+		var injected atomic.Bool
+		var sendErr error
+		a.hookAfterIdleParkCheck = func(wsid appcore.WSID) {
+			if injected.CompareAndSwap(false, true) {
+				// Simulate a new turn being submitted after idle check and before suspend acquires Manager lock.
+				sendErr = a.SendMessage(string(wsid), "turn 2 concurrent")
+			}
+		}
+
+		snap, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("AdmissionStatus: %v", err)
+		}
+		if !injected.Load() {
+			t.Fatal("expected hookAfterIdleParkCheck to fire")
+		}
+		if sendErr != nil {
+			t.Fatalf("concurrent SendMessage failed: %v", sendErr)
+		}
+		if snap.ActiveByProvider["claude"] != 1 || snap.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("session with newly started turn must remain active, got %+v", snap)
+		}
+		if a.hostFor(appcore.WSID(w)) == nil {
+			t.Fatal("newly started turn must NOT have its live host terminated")
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+	})
+
+	t.Run("real_teardown_failure_unquiesced_retains_cap_and_retries_across_sweeps", func(t *testing.T) {
+		a, ui := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		timers := newFakeAfter()
+		a.afterFn = timers.After
+
+		releaseFile := filepath.Join(a.stateDir, "release-claude.flag")
+		bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+trap '' TERM
+echo '{"type":"system","subtype":"init","session_id":"sess-unquiesced"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+`, releaseFile)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "unquiesced-teardown")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.WriteFile(releaseFile, []byte("1"), 0o644)
+			timers.fireAll()
+			_ = a.EndSession(w)
+		})
+
+		if err := a.StartSession(w, "hi", "", "", "unquiesced-teardown", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		var teardownAttempts atomic.Int32
+		a.hookClaudeTeardownBarrier = func() {
+			teardownAttempts.Add(1)
+		}
+		// Hold reaper so Sweep 3 itself exercises the retry teardown path once
+		// the child process exits cleanly.
+		reaperHold := make(chan struct{})
+		a.hookClaudeReaperBeforeEndFlow = func() { <-reaperHold }
+		t.Cleanup(func() { close(reaperHold) })
+
+		now = now.Add(6 * time.Minute)
+
+		// Sweep 1 & Sweep 2: both enter real CloseSequence after BeginIdleParkSession
+		// and fail with unquiesced timeout (Exited=false).
+		for sweep := 1; sweep <= 2; sweep++ {
+			baseCreated := timers.totalCreated()
+			snapCh := make(chan AdmissionSnapshotDTO, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				s, serr := a.AdmissionStatus()
+				snapCh <- s
+				errCh <- serr
+			}()
+
+			// Quiesce timer, then kill timer.
+			waitFor(t, fmt.Sprintf("sweep %d quiesce timer", sweep), func() bool {
+				return timers.totalCreated() >= baseCreated+1
+			})
+			timers.fireAll()
+			waitFor(t, fmt.Sprintf("sweep %d kill timer", sweep), func() bool {
+				return timers.totalCreated() >= baseCreated+2
+			})
+			timers.fireAll()
+
+			snap := <-snapCh
+			if serr := <-errCh; serr != nil {
+				t.Fatalf("sweep %d AdmissionStatus: %v", sweep, serr)
+			}
+			if int(teardownAttempts.Load()) != sweep {
+				t.Fatalf("sweep %d expected teardownAttempts=%d, got %d", sweep, sweep, teardownAttempts.Load())
+			}
+			if snap.ActiveByProvider["claude"] != 1 || snap.ParkedByProvider["claude"] != 0 {
+				t.Fatalf("sweep %d unquiesced teardown must keep active cap, got %+v", sweep, snap)
+			}
+			if !a.manager.IsActive(appcore.WSID(w)) {
+				t.Fatalf("sweep %d failed teardown must restore Manager to active phase", sweep)
+			}
+			if a.hostFor(appcore.WSID(w)) == nil {
+				t.Fatalf("sweep %d unquiesced teardown must retain host for retry", sweep)
+			}
+			if _, cerr := a.CreateSession("claude", "blocked-during-unquiesced"); !errors.Is(cerr, appcore.ErrAdmissionRejected) {
+				t.Fatalf("sweep %d cap must remain occupied, got %v", sweep, cerr)
+			}
+			if len(ui.find("session:done")) != 0 {
+				t.Fatalf("sweep %d must not emit session:done on failed idle-park teardown", sweep)
+			}
+		}
+
+		// Allow child process to exit so pumpDone closes, then Sweep 3 succeeds.
+		if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		host := a.hostFor(appcore.WSID(w))
+		if host == nil {
+			t.Fatal("expected live host before Sweep 3")
+		}
+		waitFor(t, "pumpDone closed after child release", func() bool {
+			select {
+			case <-host.pumpDone:
+				return true
+			default:
+				return false
+			}
+		})
+
+		snap3, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 3 AdmissionStatus: %v", err)
+		}
+		if int(teardownAttempts.Load()) != 3 {
+			t.Fatalf("expected 3rd teardown attempt on Sweep 3, got %d", teardownAttempts.Load())
+		}
+		if snap3.ActiveByProvider["claude"] != 0 || snap3.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("sweep 3 must park session and release cap, got %+v", snap3)
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("sweep 3 must remove host once teardown confirms exit")
+		}
+		if a.manager.IsActive(appcore.WSID(w)) {
+			t.Fatal("sweep 3 must finish Manager session to idle")
+		}
+		if _, err := a.CreateSession("claude", "admitted-after-sweep3"); err != nil {
+			t.Fatalf("CreateSession after Sweep 3 park failed: %v", err)
+		}
+	})
+
+	t.Run("residual_cleanup_target_retried_even_when_manager_reports_err_no_session", func(t *testing.T) {
+		a, _ := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		writeMultiTurnClaude(t, a)
+
+		now := time.Date(2026, 12, 6, 7, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "residual-cleanup")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() { _ = a.EndSession(w) })
+
+		if err := a.StartSession(w, "hi", "", "", "residual-cleanup", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		var calls atomic.Int32
+		failTeardown := true
+		a.hookIdleParkTeardown = func(wsid appcore.WSID, h *sessionHost) error {
+			calls.Add(1)
+			if failTeardown {
+				return errors.New("injected inner teardown failure")
+			}
+			return nil
+		}
+
+		now = now.Add(6 * time.Minute)
+		snap1, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 1 AdmissionStatus: %v", err)
+		}
+		if snap1.ActiveByProvider["claude"] != 1 || snap1.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 1 must retain cap on teardown failure, got %+v", snap1)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("sweep 1 expected 1 teardown call, got %d", calls.Load())
+		}
+
+		// Force Manager slot to phaseIdle (ErrNoSession) while residual host/cleanup target remains.
+		tok, err := a.manager.BeginEndSession(appcore.WSID(w))
+		if err != nil {
+			t.Fatalf("BeginEndSession: %v", err)
+		}
+		if err := a.manager.FinishEndSession(appcore.WSID(w), tok); err != nil {
+			t.Fatalf("FinishEndSession: %v", err)
+		}
+
+		// Sweep 2 must NOT mistake ErrNoSession for parked; it must retry teardown and still retain cap.
+		snap2, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 2 AdmissionStatus: %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("sweep 2 must retry teardown despite ErrNoSession, got calls=%d", calls.Load())
+		}
+		if snap2.ActiveByProvider["claude"] != 1 || snap2.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 2 failed residual teardown must NOT release cap, got %+v", snap2)
+		}
+
+		// Sweep 3 succeeds once teardown clears, releasing cap and removing host.
+		failTeardown = false
+		snap3, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 3 AdmissionStatus: %v", err)
+		}
+		if calls.Load() != 3 {
+			t.Fatalf("sweep 3 expected 3 teardown calls, got %d", calls.Load())
+		}
+		if snap3.ActiveByProvider["claude"] != 0 || snap3.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("sweep 3 must park once residual cleanup succeeds, got %+v", snap3)
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("sweep 3 must clear residual host")
+		}
+	})
+
+	t.Run("exited_cleanup_incomplete_strict_idle_teardown_retains_cap_and_pending", func(t *testing.T) {
+		a, ui := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		writeMultiTurnClaude(t, a)
+
+		now := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "cleanup-incomplete-strict")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		reaperHold := make(chan struct{})
+		var releaseReaperOnce sync.Once
+		releaseReaper := func() { releaseReaperOnce.Do(func() { close(reaperHold) }) }
+		a.hookClaudeReaperBeforeEndFlow = func() { <-reaperHold }
+		t.Cleanup(func() {
+			releaseReaper()
+			_ = a.EndSession(w)
+		})
+
+		if err := a.StartSession(w, "hi", "", "", "cleanup-incomplete-strict", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		var retryAllow atomic.Bool
+		a.hookClaudeWaitExit = func(_ *sessionHost, ex ports.Exit) ports.Exit {
+			if ex.Exited {
+				ex.CleanupIncomplete = true
+			}
+			return ex
+		}
+		a.hookClaudeRetryCleanup = func(_ *sessionHost) bool {
+			return retryAllow.Load()
+		}
+
+		// Sweep 1: Wait() returns Exited=true, CleanupIncomplete=true; strict idle
+		// teardown must refuse to release active slot and must preserve pendingParkCleanup.
+		now = now.Add(6 * time.Minute)
+		snap1, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 1 AdmissionStatus: %v", err)
+		}
+		if snap1.ActiveByProvider["claude"] != 1 || snap1.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("CleanupIncomplete=true must NOT park or release active cap, got %+v", snap1)
+		}
+		if !a.manager.IsActive(appcore.WSID(w)) {
+			t.Fatal("failed strict idle teardown must keep Manager active")
+		}
+		if a.hostFor(appcore.WSID(w)) == nil {
+			t.Fatal("failed strict idle teardown must retain host")
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) == nil {
+			t.Fatal("failed strict idle teardown must retain pendingParkCleanup")
+		}
+		if _, cerr := a.CreateSession("claude", "blocked-cleanup-incomplete"); !errors.Is(cerr, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected ErrAdmissionRejected while CleanupIncomplete=true, got %v", cerr)
+		}
+		if len(ui.find("session:done")) != 0 {
+			t.Fatalf("must not emit session:done when strict idle teardown rejects CleanupIncomplete, got %v", ui.find("session:done"))
+		}
+
+		// Sweep 2: once retry confirms cleanup complete, session parks and releases cap.
+		retryAllow.Store(true)
+		snap2, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 2 AdmissionStatus: %v", err)
+		}
+		if snap2.ActiveByProvider["claude"] != 0 || snap2.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("confirmed cleanup retry must park session and release cap, got %+v", snap2)
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) != nil {
+			t.Fatal("confirmed cleanup retry must clear pendingParkCleanup")
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("confirmed cleanup retry must remove host")
+		}
+		if _, cerr := a.CreateSession("claude", "admitted-after-cleanup-confirm"); cerr != nil {
+			t.Fatalf("CreateSession after confirmed cleanup failed: %v", cerr)
+		}
+	})
+
+	t.Run("idle_teardown_failure_then_reaper_cleanup_incomplete_retains_pending_and_retries_across_sweeps", func(t *testing.T) {
+		a, ui := newTestAppTaskRun(t)
+		enableAudit(t, a)
+		timers := newFakeAfter()
+		a.afterFn = timers.After
+
+		releaseFile := filepath.Join(a.stateDir, "release-claude-incomplete.flag")
+		bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+trap '' TERM
+echo '{"type":"system","subtype":"init","session_id":"sess-reaper-incomplete"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+`, releaseFile)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "reaper-incomplete")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.WriteFile(releaseFile, []byte("cleanup"), 0o644)
+			timers.fireAll()
+			_ = a.EndSession(w)
+		})
+
+		if err := a.StartSession(w, "hi", "", "", "reaper-incomplete", ""); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		var cleanupConfirmed atomic.Bool
+		var retryAttempts atomic.Int32
+		a.hookClaudeWaitExit = func(_ *sessionHost, ex ports.Exit) ports.Exit {
+			if ex.Exited {
+				ex.CleanupIncomplete = true
+			}
+			return ex
+		}
+		a.hookClaudeRetryCleanup = func(_ *sessionHost) bool {
+			retryAttempts.Add(1)
+			return cleanupConfirmed.Load()
+		}
+
+		now = now.Add(6 * time.Minute)
+
+		// Sweep 1: idle teardown fails with Exited=false (unquiesced timeout).
+		baseCreated := timers.totalCreated()
+		snap1Ch := make(chan AdmissionSnapshotDTO, 1)
+		err1Ch := make(chan error, 1)
+		go func() {
+			s, serr := a.AdmissionStatus()
+			snap1Ch <- s
+			err1Ch <- serr
+		}()
+		waitFor(t, "sweep 1 quiesce timer", func() bool { return timers.totalCreated() >= baseCreated+1 })
+		timers.fireAll()
+		waitFor(t, "sweep 1 kill timer", func() bool { return timers.totalCreated() >= baseCreated+2 })
+		timers.fireAll()
+
+		snap1 := <-snap1Ch
+		if serr := <-err1Ch; serr != nil {
+			t.Fatalf("sweep 1 AdmissionStatus: %v", serr)
+		}
+		if snap1.ActiveByProvider["claude"] != 1 || snap1.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 1 must retain active cap, got %+v", snap1)
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) == nil {
+			t.Fatal("sweep 1 must retain pendingParkCleanup")
+		}
+
+		// Allow child process to exit so background reaper runs non-strict teardown
+		// with Exited=true, CleanupIncomplete=true.
+		if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "background reaper finishes Manager to idle with session:done", func() bool {
+			return !a.manager.IsActive(appcore.WSID(w)) && len(ui.find("session:done")) == 1
+		})
+		donePayload, _ := ui.find("session:done")[0].data.(map[string]any)
+		if donePayload["cleanupIncomplete"] != true {
+			t.Fatalf("expected session:done cleanupIncomplete=true from reaper, got %+v", donePayload)
+		}
+		if a.hostFor(appcore.WSID(w)) != nil {
+			t.Fatal("expected reaper to remove host from sessionHosts")
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) == nil {
+			t.Fatal("reaper with CleanupIncomplete=true MUST NOT clear pendingParkCleanup")
+		}
+
+		// Sweep 2: Manager is now idle (ErrNoSession), but pendingParkCleanup must
+		// prevent CommitPark and force cleanup retry (still incomplete).
+		snap2, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 2 AdmissionStatus: %v", err)
+		}
+		if retryAttempts.Load() != 1 {
+			t.Fatalf("sweep 2 must retry cleanup once, got %d", retryAttempts.Load())
+		}
+		if snap2.ActiveByProvider["claude"] != 1 || snap2.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 2 must NOT commit park while CleanupIncomplete=true, got %+v", snap2)
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) == nil {
+			t.Fatal("sweep 2 must keep pendingParkCleanup while retry remains incomplete")
+		}
+		if _, cerr := a.CreateSession("claude", "blocked-after-reaper-incomplete"); !errors.Is(cerr, appcore.ErrAdmissionRejected) {
+			t.Fatalf("cap must remain occupied after reaper CleanupIncomplete, got %v", cerr)
+		}
+		if got := len(ui.find("session:done")); got != 1 {
+			t.Fatalf("sweep 2 must not emit duplicate session:done, got %d", got)
+		}
+
+		// Sweep 3: cleanup finally confirmed complete -> pendingParkCleanup cleared and cap released.
+		cleanupConfirmed.Store(true)
+		snap3, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 3 AdmissionStatus: %v", err)
+		}
+		if retryAttempts.Load() != 2 {
+			t.Fatalf("sweep 3 must retry cleanup a 2nd time, got %d", retryAttempts.Load())
+		}
+		if snap3.ActiveByProvider["claude"] != 0 || snap3.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("sweep 3 must park and release cap once cleanup confirmed, got %+v", snap3)
+		}
+		if a.pendingParkCleanupFor(appcore.WSID(w)) != nil {
+			t.Fatal("sweep 3 must clear pendingParkCleanup after confirmed cleanup")
+		}
+		if got := len(ui.find("session:done")); got != 1 {
+			t.Fatalf("sweep 3 must not emit duplicate session:done, got %d", got)
+		}
+		if _, cerr := a.CreateSession("claude", "admitted-after-confirmed-cleanup"); cerr != nil {
+			t.Fatalf("CreateSession after confirmed cleanup failed: %v", cerr)
+		}
+	})
+
+	t.Run("multi_generation_pending_cleanup_preserves_older_host_across_sweeps", func(t *testing.T) {
+		a, ui := newTestAppTaskRun(t)
+		enableAudit(t, a)
+
+		releaseA := filepath.Join(a.stateDir, "release-host-a.flag")
+		bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		scriptA := fmt.Sprintf(`#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-gen-a"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok-a"}]}}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+`, releaseA)
+		if err := os.WriteFile(bin, []byte(scriptA), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+		a.configureAdmission(appcore.AdmissionConfig{
+			DefaultMaxSessionsPerProvider: 1,
+			IdleTimeout:                   5 * time.Minute,
+			MaxContextBytes:               64 * 1024,
+			MaxLogBytes:                   1024 * 1024,
+			Clock:                         func() time.Time { return now },
+		})
+
+		w, err := a.CreateSession("claude", "multi-gen-pending")
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.WriteFile(releaseA, []byte("cleanup"), 0o644)
+			_ = a.EndSession(w)
+		})
+
+		var mu sync.Mutex
+		confirmed := map[*sessionHost]bool{}
+		a.hookClaudeWaitExit = func(_ *sessionHost, ex ports.Exit) ports.Exit {
+			if ex.Exited {
+				ex.CleanupIncomplete = true
+			}
+			return ex
+		}
+		a.hookClaudeRetryCleanup = func(h *sessionHost) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return confirmed[h]
+		}
+
+		if err := a.StartSession(w, "hi-a", "", "", "multi-gen-pending", ""); err != nil {
+			t.Fatalf("StartSession host A: %v", err)
+		}
+		hostA := a.hostFor(appcore.WSID(w))
+		if hostA == nil {
+			t.Fatal("expected host A to be published")
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		// Let host A exit naturally so background reaper runs with CleanupIncomplete=true.
+		if err := os.WriteFile(releaseA, []byte("go"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "host A reaper finishes Manager to idle with pending A", func() bool {
+			return !a.manager.IsActive(appcore.WSID(w)) &&
+				a.hostFor(appcore.WSID(w)) == nil &&
+				len(ui.find("session:done")) == 1
+		})
+		if rem := a.pendingParkCleanupFor(appcore.WSID(w)); len(rem) != 1 || rem[0] != hostA {
+			t.Fatalf("expected [hostA] in pendingParkCleanup after reaper A, got %v", rem)
+		}
+
+		// Start host B on the same WSID while host A cleanup is still pending.
+		writeMultiTurnClaude(t, a)
+		reaperBHold := make(chan struct{})
+		var releaseBOnce sync.Once
+		releaseReaperB := func() { releaseBOnce.Do(func() { close(reaperBHold) }) }
+		a.hookClaudeReaperBeforeEndFlow = func() { <-reaperBHold }
+		t.Cleanup(releaseReaperB)
+
+		if err := a.StartSession(w, "hi-b", "", "", "multi-gen-pending", ""); err != nil {
+			t.Fatalf("StartSession host B: %v", err)
+		}
+		hostB := a.hostFor(appcore.WSID(w))
+		if hostB == nil || hostB == hostA {
+			t.Fatalf("expected distinct host B, got %v", hostB)
+		}
+		waitTurnSettled(t, a, appcore.WSID(w))
+
+		// Sweep 1: host B strict idle teardown fails with CleanupIncomplete=true;
+		// host B must be appended without overwriting host A.
+		now = now.Add(6 * time.Minute)
+		snap1, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 1 AdmissionStatus: %v", err)
+		}
+		if snap1.ActiveByProvider["claude"] != 1 || snap1.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 1 must retain active cap, got %+v", snap1)
+		}
+		rem1 := a.pendingParkCleanupFor(appcore.WSID(w))
+		if len(rem1) != 2 || rem1[0] != hostA || rem1[1] != hostB {
+			t.Fatalf("sweep 1 must preserve [hostA, hostB], got %v", rem1)
+		}
+
+		// Allow host B's reaper to run as well so both A and B sit in pendingParkCleanup.
+		releaseReaperB()
+		waitFor(t, "host B reaper finishes Manager to idle", func() bool {
+			return !a.manager.IsActive(appcore.WSID(w)) &&
+				a.hostFor(appcore.WSID(w)) == nil &&
+				len(ui.find("session:done")) == 2
+		})
+		if remAfterReaperB := a.pendingParkCleanupFor(appcore.WSID(w)); len(remAfterReaperB) != 2 {
+			t.Fatalf("reaper B must deduplicate and preserve both hosts, got %v", remAfterReaperB)
+		}
+
+		// Confirm ONLY host B release, keep host A unconfirmed -> Sweep 2 must remove B,
+		// retain A in pendingParkCleanup, keep active cap occupied, and NOT park.
+		mu.Lock()
+		confirmed[hostB] = true
+		mu.Unlock()
+		snap2, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 2 AdmissionStatus: %v", err)
+		}
+		if snap2.ActiveByProvider["claude"] != 1 || snap2.ParkedByProvider["claude"] != 0 {
+			t.Fatalf("sweep 2 must NOT release cap or park while host A remains unconfirmed, got %+v", snap2)
+		}
+		rem2 := a.pendingParkCleanupFor(appcore.WSID(w))
+		if len(rem2) != 1 || rem2[0] != hostA {
+			t.Fatalf("sweep 2 must clear only hostB and retain [hostA], got %v", rem2)
+		}
+		if _, cerr := a.CreateSession("claude", "blocked-by-pending-a"); !errors.Is(cerr, appcore.ErrAdmissionRejected) {
+			t.Fatalf("expected ErrAdmissionRejected while hostA remains pending, got %v", cerr)
+		}
+
+		// Confirm host A release -> Sweep 3 must clear pending and park session, releasing cap.
+		mu.Lock()
+		confirmed[hostA] = true
+		mu.Unlock()
+		snap3, err := a.AdmissionStatus()
+		if err != nil {
+			t.Fatalf("sweep 3 AdmissionStatus: %v", err)
+		}
+		if snap3.ActiveByProvider["claude"] != 0 || snap3.ParkedByProvider["claude"] != 1 {
+			t.Fatalf("sweep 3 must park and release cap once both hosts confirmed, got %+v", snap3)
+		}
+		if rem3 := a.pendingParkCleanupFor(appcore.WSID(w)); rem3 != nil {
+			t.Fatalf("sweep 3 must clear all pendingParkCleanup, got %v", rem3)
+		}
+		if _, cerr := a.CreateSession("claude", "admitted-after-a-and-b-confirmed"); cerr != nil {
+			t.Fatalf("CreateSession after both hosts confirmed failed: %v", cerr)
+		}
+	})
+}
+
+func TestAdmissionRemoveSessionRetainsCapAndPendingUntilCleanupConfirmed_D4(t *testing.T) {
+	a, ui := newTestAppTaskRun(t)
+	enableAudit(t, a)
+
+	releaseFile := filepath.Join(a.stateDir, "release-remove-pending.flag")
+	bin := filepath.Join(a.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-remove-pending"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while [ ! -f %q ]; do
+  sleep 0.02
+done
+`, releaseFile)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 1,
+		IdleTimeout:                   5 * time.Minute,
+		MaxContextBytes:               64 * 1024,
+		MaxLogBytes:                   1024 * 1024,
+	})
+
+	w, err := a.CreateSession("claude", "remove-pending-cleanup")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(releaseFile, []byte("cleanup"), 0o644)
+		_ = a.EndSession(w)
+	})
+
+	var cleanupConfirmed atomic.Bool
+	a.hookClaudeWaitExit = func(_ *sessionHost, ex ports.Exit) ports.Exit {
+		if ex.Exited {
+			ex.CleanupIncomplete = true
+		}
+		return ex
+	}
+	a.hookClaudeRetryCleanup = func(_ *sessionHost) bool {
+		return cleanupConfirmed.Load()
+	}
+
+	if err := a.StartSession(w, "hi", "", "", "remove-pending-cleanup", ""); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	waitTurnSettled(t, a, appcore.WSID(w))
+
+	// Let child exit so background reaper finishes Manager to idle while leaving pendingParkCleanup.
+	if err := os.WriteFile(releaseFile, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "reaper finishes Manager to idle with pendingParkCleanup", func() bool {
+		return !a.manager.IsActive(appcore.WSID(w)) &&
+			a.hostFor(appcore.WSID(w)) == nil &&
+			len(ui.find("session:done")) == 1
+	})
+	if rem := a.pendingParkCleanupFor(appcore.WSID(w)); len(rem) != 1 {
+		t.Fatalf("expected 1 pendingParkCleanup host after reaper, got %v", rem)
+	}
+
+	// RemoveSession must fail while residual cleanup target remains unconfirmed,
+	// retaining admission cap, Manager slot, and pendingParkCleanup tracking.
+	if rerr := a.RemoveSession(w); rerr == nil {
+		t.Fatal("RemoveSession must fail when residual cleanup target is unconfirmed")
+	}
+	if rem := a.pendingParkCleanupFor(appcore.WSID(w)); len(rem) != 1 {
+		t.Fatalf("failed RemoveSession must retain pendingParkCleanup, got %v", rem)
+	}
+	if _, ok := a.manager.ProviderOf(appcore.WSID(w)); !ok {
+		t.Fatal("failed RemoveSession must retain Manager slot")
+	}
+	snap1, err := a.AdmissionStatus()
+	if err != nil {
+		t.Fatalf("AdmissionStatus after blocked RemoveSession: %v", err)
+	}
+	if snap1.ActiveByProvider["claude"] != 1 || snap1.ParkedByProvider["claude"] != 0 {
+		t.Fatalf("blocked RemoveSession must preserve active admission cap, got %+v", snap1)
+	}
+	if _, cerr := a.CreateSession("claude", "blocked-after-failed-remove"); !errors.Is(cerr, appcore.ErrAdmissionRejected) {
+		t.Fatalf("expected ErrAdmissionRejected while pending cleanup blocks RemoveSession, got %v", cerr)
+	}
+
+	// Once residual target confirms release, retrying RemoveSession succeeds and frees cap.
+	cleanupConfirmed.Store(true)
+	if rerr := a.RemoveSession(w); rerr != nil {
+		t.Fatalf("RemoveSession retry after confirmed cleanup: %v", rerr)
+	}
+	if rem := a.pendingParkCleanupFor(appcore.WSID(w)); rem != nil {
+		t.Fatalf("successful RemoveSession must clear pendingParkCleanup, got %v", rem)
+	}
+	if _, ok := a.manager.ProviderOf(appcore.WSID(w)); ok {
+		t.Fatal("successful RemoveSession must remove Manager slot")
+	}
+	snap2, err := a.AdmissionStatus()
+	if err != nil {
+		t.Fatalf("AdmissionStatus after successful RemoveSession: %v", err)
+	}
+	if snap2.ActiveByProvider["claude"] != 0 || snap2.ParkedByProvider["claude"] != 0 {
+		t.Fatalf("successful RemoveSession must release admission cap, got %+v", snap2)
+	}
+	if _, cerr := a.CreateSession("claude", "admitted-after-remove-confirm"); cerr != nil {
+		t.Fatalf("CreateSession after confirmed RemoveSession failed: %v", cerr)
+	}
+}
+
+func TestAdmissionLogTerminalStateRestart_D4(t *testing.T) {
+	ws := t.TempDir()
+	// Keep stateDir path short for macOS Unix socket sun_path (<= 104 bytes).
+	stateDir, err := os.MkdirTemp("", "adm-term-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp stateDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+
+	a1, _ := newTestAppIn(t, ws, stateDir)
+	enableAudit(t, a1)
+	if _, err := a1.loadSessionRegistry(); err != nil {
+		t.Fatalf("a1 loadSessionRegistry: %v", err)
+	}
+	a1.configureAdmission(appcore.AdmissionConfig{
+		DefaultMaxSessionsPerProvider: 2,
+		MaxContextBytes:               64 * 1024,
+		MaxLogBytes:                   512,
+	})
+
+	largeText := strings.Repeat("L", 1400)
+	bin := filepath.Join(a1.toolsDir(), "claude-cli", "node_modules", ".bin", "claude")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-terminal-restart"}'
+for i in 1 2 3 4 5; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}'
+done
+echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+while IFS= read -r line; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+  echo '{"type":"result","subtype":"success","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}'
+done
+`, largeText)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := a1.CreateSession("claude", "log-terminal-restart")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := a1.StartSession(w, "hello bounded", "", "claude-terminal-restart", "log-terminal-restart", ""); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	waitTurnSettled(t, a1, appcore.WSID(w))
+
+	if !a1.admission.SessionLogExceeded(appcore.WSID(w)) {
+		t.Fatal("expected SessionLogExceeded == true")
+	}
+	evStat1, err := os.Stat(filepath.Join(stateDir, "events.jsonl"))
+	if err != nil {
+		t.Fatalf("stat events.jsonl: %v", err)
+	}
+
+	// Emitting further high-frequency non-terminal events must remain suppressed and bounded.
+	for range 10 {
+		_ = a1.manager.Emit(appcore.WSID(w), contract.Event{
+			Provider: contract.ProviderClaude,
+			Kind:     contract.KindDelta,
+			Role:     "assistant",
+			Text:     largeText,
+			Raw:      []byte(`{"type":"delta","text":"` + largeText + `"}`),
+		})
+	}
+	evStat2, err := os.Stat(filepath.Join(stateDir, "events.jsonl"))
+	if err != nil {
+		t.Fatalf("stat events.jsonl after extra deltas: %v", err)
+	}
+	if evStat2.Size() != evStat1.Size() {
+		t.Fatalf("non-terminal events after MaxLogBytes exceeded must not grow events.jsonl: before=%d after=%d",
+			evStat1.Size(), evStat2.Size())
+	}
+
+	// Verify canonical user message and terminal state_change=done were persisted.
+	evs1 := readEvents(t, stateDir)
+	hasUser := false
+	hasDone := false
+	for _, ev := range evs1 {
+		if ev.WorkspaceSessionID != w {
+			continue
+		}
+		if ev.Kind == string(contract.KindMessage) && ev.Role == "user" {
+			hasUser = true
+		}
+		if ev.Kind == string(contract.KindStateChange) && ev.State == string(contract.StateDone) {
+			hasDone = true
+		}
+	}
+	if !hasUser || !hasDone {
+		t.Fatalf("events.jsonl must persist user message (%v) and terminal state_change=done (%v): %+v",
+			hasUser, hasDone, evs1)
+	}
+
+	// Flush replay index and verify no open turn remains.
+	if err := a1.replayIndex.Flush(); err != nil {
+		t.Fatalf("replayIndex.Flush: %v", err)
+	}
+	if start, open := a1.replayIndex.OpenTurnStart(w); open {
+		t.Fatalf("replayIndex must not leave an open turn after terminal state_change=done (start=%d)", start)
+	}
+	turns1, _, err := a1.replayIndex.TurnsBefore(w, "", 20)
+	if err != nil || len(turns1) != 1 {
+		t.Fatalf("expected 1 completed turn in replayIndex, got len=%d err=%v", len(turns1), err)
+	}
+
+	// Shutdown App 1 cleanly before simulated restart.
+	a1.shutdown(context.Background())
+
+	// Simulated restart #1 (using persisted replay-index): must NOT mark turn interrupted/failed.
+	a2, _ := newTestAppIn(t, ws, stateDir)
+	if _, err := a2.restoreSessions(); err != nil {
+		t.Fatalf("a2 restoreSessions: %v", err)
+	}
+	if start, open := a2.replayIndex.OpenTurnStart(w); open {
+		t.Fatalf("a2 replayIndex must have no open turn after restore (start=%d)", start)
+	}
+	turns2, _, err := a2.replayIndex.TurnsBefore(w, "", 20)
+	if err != nil || len(turns2) != 1 {
+		t.Fatalf("a2 expected 1 completed turn, got len=%d err=%v", len(turns2), err)
+	}
+	loaded2, err := a2.LoadTurnsBefore(w, "", 20)
+	if err != nil {
+		t.Fatalf("a2 LoadTurnsBefore: %v", err)
+	}
+	foundDone := false
+	for _, ev := range loaded2 {
+		if ev.Kind == string(contract.KindStreamError) ||
+			(ev.Kind == string(contract.KindStateChange) && ev.State == string(contract.StateFailed)) {
+			t.Fatalf("restart must not misclassify completed turn as interrupted/failed: %+v", ev)
+		}
+		if ev.Kind == string(contract.KindStateChange) && ev.State == string(contract.StateDone) {
+			foundDone = true
+		}
+	}
+	if !foundDone {
+		t.Fatalf("restarted turn history must preserve terminal state_change=done: %+v", loaded2)
+	}
+	a2.shutdown(context.Background())
+
+	// Simulated restart #2 after replay-index loss (full rebuild from events.jsonl).
+	if err := os.RemoveAll(filepath.Join(stateDir, "replay-index")); err != nil {
+		t.Fatalf("remove replay-index: %v", err)
+	}
+	a3, _ := newTestAppIn(t, ws, stateDir)
+	if _, err := a3.restoreSessions(); err != nil {
+		t.Fatalf("a3 restoreSessions after index loss: %v", err)
+	}
+	if start, open := a3.replayIndex.OpenTurnStart(w); open {
+		t.Fatalf("rebuilt replayIndex must have no open turn (start=%d)", start)
+	}
+	turns3, _, err := a3.replayIndex.TurnsBefore(w, "", 20)
+	if err != nil || len(turns3) != 1 {
+		t.Fatalf("rebuilt replayIndex expected 1 completed turn, got len=%d err=%v", len(turns3), err)
+	}
+	for _, ev := range readEvents(t, stateDir) {
+		if ev.WorkspaceSessionID == w &&
+			(ev.Kind == string(contract.KindStreamError) ||
+				(ev.Kind == string(contract.KindStateChange) && ev.State == string(contract.StateFailed))) {
+			t.Fatalf("events.jsonl must not contain restart-repair failure after rebuild: %+v", ev)
+		}
+	}
+	a3.shutdown(context.Background())
 }

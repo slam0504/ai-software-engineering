@@ -674,3 +674,77 @@ func TestClassifyKillErr(t *testing.T) {
 		})
 	}
 }
+
+func TestProcRetryGroupCleanup(t *testing.T) {
+	t.Run("not_exited_returns_false", func(t *testing.T) {
+		p := &Proc{pgid: 12345}
+		if p.RetryGroupCleanup() {
+			t.Fatal("expected false while main process has not exited")
+		}
+	})
+
+	t.Run("esrch_first_probe_confirms_without_signal", func(t *testing.T) {
+		sigQ := newErrQueue()
+		probeQ := newErrQueue(syscall.ESRCH)
+		p := &Proc{
+			pgid:          12345,
+			exited:        true,
+			groupProbe:    func(int) error { return probeQ.next() },
+			cleanupSignal: func(int, syscall.Signal) error { return sigQ.next() },
+		}
+		if !p.RetryGroupCleanup() {
+			t.Fatal("expected ESRCH probe to confirm cleanup complete")
+		}
+		if sigQ.calls() != 0 {
+			t.Fatalf("expected 0 signal calls on ESRCH, got %d", sigQ.calls())
+		}
+	})
+
+	t.Run("eperm_probe_remains_incomplete_without_signal", func(t *testing.T) {
+		sigQ := newErrQueue()
+		probeQ := newErrQueue(syscall.EPERM)
+		p := &Proc{
+			pgid:          12345,
+			exited:        true,
+			groupProbe:    func(int) error { return probeQ.next() },
+			cleanupSignal: func(int, syscall.Signal) error { return sigQ.next() },
+		}
+		if p.RetryGroupCleanup() {
+			t.Fatal("expected EPERM probe to remain incomplete")
+		}
+		if sigQ.calls() != 0 {
+			t.Fatalf("expected 0 signal calls on EPERM, got %d", sigQ.calls())
+		}
+	})
+
+	t.Run("alive_then_sigkill_then_esrch_confirms", func(t *testing.T) {
+		sigQ := newErrQueue(nil)
+		probeQ := newErrQueue(nil, syscall.ESRCH)
+		p := &Proc{
+			pgid:          12345,
+			exited:        true,
+			groupProbe:    func(int) error { return probeQ.next() },
+			cleanupSignal: func(int, syscall.Signal) error { return sigQ.next() },
+		}
+		if !p.RetryGroupCleanup() {
+			t.Fatal("expected SIGKILL + ESRCH to confirm cleanup")
+		}
+		if sigQ.calls() != 1 || probeQ.calls() != 2 {
+			t.Fatalf("expected 1 signal and 2 probes, got sig=%d probe=%d", sigQ.calls(), probeQ.calls())
+		}
+	})
+
+	t.Run("alive_after_sigkill_remains_incomplete", func(t *testing.T) {
+		sigQ := newErrQueue(nil)
+		probeQ := newErrQueue(nil, nil)
+		p := &Proc{
+			pgid:          12345,
+			exited:        true,
+			groupProbe:    func(int) error { return probeQ.next() },
+			cleanupSignal: func(int, syscall.Signal) error { return sigQ.next() },
+		}
+		if p.RetryGroupCleanup() {
+			t.Fatal("expected still-alive group after SIGKILL to remain incomplete")
+		}
+	})
+}

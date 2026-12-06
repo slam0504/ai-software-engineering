@@ -300,6 +300,108 @@ export namespace gate {
 
 export namespace main {
 
+	export class AdmissionUsageWarningDTO {
+	    metric: string;
+	    status: string;
+	    current: number;
+	    threshold: number;
+	    message: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AdmissionUsageWarningDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.metric = source["metric"];
+	        this.status = source["status"];
+	        this.current = source["current"];
+	        this.threshold = source["threshold"];
+	        this.message = source["message"];
+	    }
+	}
+	export class AdmissionUsageDTO {
+	    cpu_percent: number;
+	    cpu_status: string;
+	    rss_bytes: number;
+	    rss_status: string;
+	    source?: string;
+	    warnings?: AdmissionUsageWarningDTO[];
+	    unknown_metrics?: string[];
+	    partial_metrics?: string[];
+	    evaluated_at?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AdmissionUsageDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cpu_percent = source["cpu_percent"];
+	        this.cpu_status = source["cpu_status"];
+	        this.rss_bytes = source["rss_bytes"];
+	        this.rss_status = source["rss_status"];
+	        this.source = source["source"];
+	        this.warnings = this.convertValues(source["warnings"], AdmissionUsageWarningDTO);
+	        this.unknown_metrics = source["unknown_metrics"];
+	        this.partial_metrics = source["partial_metrics"];
+	        this.evaluated_at = source["evaluated_at"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && typeof a.slice === 'function') {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AdmissionSnapshotDTO {
+	    active_by_provider: Record<string, number>;
+	    parked_by_provider: Record<string, number>;
+	    active_evidence_slots: number;
+	    last_usage?: AdmissionUsageDTO;
+
+	    static createFrom(source: any = {}) {
+	        return new AdmissionSnapshotDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active_by_provider = source["active_by_provider"];
+	        this.parked_by_provider = source["parked_by_provider"];
+	        this.active_evidence_slots = source["active_evidence_slots"];
+	        this.last_usage = this.convertValues(source["last_usage"], AdmissionUsageDTO);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && typeof a.slice === 'function') {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class AuditVerifyResultDTO {
 	    valid: boolean;
 	    total_lines: number;

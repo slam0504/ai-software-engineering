@@ -135,6 +135,15 @@ func (s *Session) Wait() ports.Exit {
 	return toPortsExit(s.p.Wait())
 }
 
+// RetryCleanup probes and retries process-group cleanup after a
+// CleanupIncomplete exit. It returns true once the group is confirmed gone.
+func (s *Session) RetryCleanup() bool {
+	if s == nil || s.p == nil {
+		return true
+	}
+	return s.p.RetryGroupCleanup()
+}
+
 // toPortsExit 把 proc.Exit 映射為 ports 的 provider 中立收尾值（D5(a)）；恆為
 // Exited=true（呼叫端只在 supervisor 已回收後才拿得到 proc.Exit）。
 func toPortsExit(ex proc.Exit) ports.Exit {

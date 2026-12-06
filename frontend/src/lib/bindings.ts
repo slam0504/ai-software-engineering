@@ -7,7 +7,7 @@ import {
   WorkspaceConfirmationStatus, ConfirmWorkspace, ReadyAck,
   StartTaskRunSession, ResumeTaskRunSession, ListTaskRuns, GetTaskRun, DetectTaskRunStale,
   RunImplementationEvidence, ListImplementationEvidence, EnsureTaskRunPullRequest,
-  GetGate3Preview, SubmitGate3, VerifyAuditLog,
+  GetGate3Preview, SubmitGate3, VerifyAuditLog, AdmissionStatus,
 } from '../../wailsjs/go/main/App'
 import type {
   Bindings, SessionLifecycleBindings, WorkspaceSessionBindings, CodexRecordingBindings,
@@ -74,5 +74,6 @@ export function makeBindings(): Bindings & SessionLifecycleBindings & WorkspaceS
     GetGate3Preview: (taskRunID, prNumber, owner, repo) => GetGate3Preview(taskRunID, prNumber, owner, repo),
     SubmitGate3: (input) => SubmitGate3(input),
     VerifyAuditLog: () => VerifyAuditLog(),
+    AdmissionStatus: () => AdmissionStatus(),
   }
 }

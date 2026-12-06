@@ -488,6 +488,25 @@ func (m *Manager) BeginEndSession(w WSID) (SessionToken, error) {
 	return m.beginEndSessionLocked(sl)
 }
 
+// BeginIdleParkSession atomically verifies under m.mu that w is active, has no
+// outstanding submission, and has no in-flight turn before transitioning to
+// phaseEnding and minting a SessionToken for idle parking.
+func (m *Manager) BeginIdleParkSession(w WSID) (SessionToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return SessionToken{}, ErrClosed
+	}
+	sl, err := m.committedSlotLocked(w)
+	if err != nil {
+		return SessionToken{}, err
+	}
+	if sl.phase == phaseActive && sl.submitting == nil && turnInFlight(sl.reducer.Current()) {
+		return SessionToken{}, ErrProviderBusy
+	}
+	return m.beginEndSessionLocked(sl)
+}
+
 func (m *Manager) beginEndSessionLocked(sl *slot) (SessionToken, error) {
 	switch sl.phase {
 	case phaseIdle:
@@ -937,7 +956,7 @@ func (m *Manager) emitStateLocked(sl *slot, provider contract.Provider, sessionI
 func (m *Manager) writeAndEmitLocked(env contract.Envelope) {
 	// closed 已在所有公開入口最先攔截；emitLocked 不可能於 closed 後執行。
 	receipt, sinkErr := m.cfg.Sink.Write(env)
-	if sinkErr == nil && m.cfg.Index != nil {
+	if sinkErr == nil && m.cfg.Index != nil && receipt.EventID != "" {
 		// §3.5.4 latch-but-not-block（凍結取捨）：index 只是快取，**它壞掉
 		// 絕不能讓 provider turn 失敗**。Observe 的契約是自行 latch degraded
 		// 並回 nil，所以這裡既不看回傳值、也不改變後續任何一步——事件照樣

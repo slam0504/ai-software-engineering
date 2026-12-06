@@ -7,6 +7,8 @@ import {evidence} from '../models';
 import {gate} from '../models';
 import {contract} from '../models';
 
+export function AdmissionStatus():Promise<main.AdmissionSnapshotDTO>;
+
 export function AuthStatus(arg1:string):Promise<string>;
 
 export function CLIInfo():Promise<Record<string, string>>;

@@ -342,7 +342,14 @@ func (a *App) newWireGeneration() (*wirelog.Generation, error) {
 	// request id 隨新 conn 從 1 重新起算：舊 generation 的殘留登記必須在新 sink
 	// 開始寫之前清掉，否則新連線的 id=1 response 會繼承到上一代某筆請求的歸屬。
 	a.resetWireRequestWSID()
-	return wirelog.NewGeneration(a.wireLogDir(), id, a.resolveWireFrameWSID)
+	gen, err := wirelog.NewGeneration(a.wireLogDir(), id, a.resolveWireFrameWSID)
+	if err != nil {
+		return nil, err
+	}
+	gen.SetBeforeWrite(func(wsid string, n int64) bool {
+		return a.tryObserveSessionLogBytes(appcore.WSID(wsid), n)
+	})
+	return gen, nil
 }
 
 // wireLatched 回報 recorder error latch 是否生效。
@@ -1232,6 +1239,7 @@ func (a *App) codexTeardown(w appcore.WSID, h *sessionHost) error {
 		return nil
 	}
 	a.takeHost(h)
+	a.clearPendingParkCleanup(h.wsid, h)
 	a.forgetCodexHostRouting(h)
 	h.track.NoteEnded()
 	// §3.4.4：session 級錄流證據在這裡落盤——收尾點正是 frame range 的尾界。

@@ -179,6 +179,33 @@ type AuditVerifyResultDTO struct {
 	Error            string `json:"error,omitempty"`
 }
 
+type AdmissionUsageWarningDTO struct {
+	Metric    string  `json:"metric"`
+	Status    string  `json:"status"`
+	Current   float64 `json:"current"`
+	Threshold float64 `json:"threshold"`
+	Message   string  `json:"message"`
+}
+
+type AdmissionUsageDTO struct {
+	CPUPercent     float64                    `json:"cpu_percent"`
+	CPUStatus      string                     `json:"cpu_status"`
+	RSSBytes       uint64                     `json:"rss_bytes"`
+	RSSStatus      string                     `json:"rss_status"`
+	Source         string                     `json:"source,omitempty"`
+	Warnings       []AdmissionUsageWarningDTO `json:"warnings,omitempty"`
+	UnknownMetrics []string                   `json:"unknown_metrics,omitempty"`
+	PartialMetrics []string                   `json:"partial_metrics,omitempty"`
+	EvaluatedAt    string                     `json:"evaluated_at,omitempty"`
+}
+
+type AdmissionSnapshotDTO struct {
+	ActiveByProvider    map[string]int     `json:"active_by_provider"`
+	ParkedByProvider    map[string]int     `json:"parked_by_provider"`
+	ActiveEvidenceSlots int                `json:"active_evidence_slots"`
+	LastUsage           *AdmissionUsageDTO `json:"last_usage,omitempty"`
+}
+
 // ---- Exported Wails Thin Wrappers (strict 3-statement AST contract) ----
 
 func (a *App) StartTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResultDTO, error) {
@@ -269,6 +296,14 @@ func (a *App) VerifyAuditLog() (AuditVerifyResultDTO, error) {
 	return a.verifyAuditLog()
 }
 
+func (a *App) AdmissionStatus() (AdmissionSnapshotDTO, error) {
+	if err := a.beginTxn(); err != nil {
+		return AdmissionSnapshotDTO{}, err
+	}
+	defer a.endTxn()
+	return a.admissionStatus()
+}
+
 // ---- TaskRun Store / Repair / Adapters ----
 
 type appTaskRunRegistry struct{ a *App }
@@ -318,6 +353,28 @@ func (r appTaskRunRegistry) ClearTaskRunBinding(wsid string) error {
 	e.TaskRunID = ""
 	e.SnapshotDigest = ""
 	return r.a.wsReg.Put(e)
+}
+
+func (a *App) rollbackTaskRunWSID(w appcore.WSID, taskRunID string) error {
+	wsid := string(w)
+	var delErr error
+	if a.wsReg != nil {
+		delErr = a.noteRegistryUncertainErr("taskrun_rollback_wsid", wsid, a.wsReg.DeleteUncommitted(wsid))
+	}
+	var remErr error
+	if a.manager != nil {
+		remErr = a.manager.RemoveSession(w)
+	}
+	if remErr == nil {
+		a.ensureAdmission().ReleaseSession(w)
+	} else {
+		a.audit("taskrun_rollback_remove_failed", map[string]any{
+			"wsid":        wsid,
+			"task_run_id": taskRunID,
+			"error":       remErr.Error(),
+		})
+	}
+	return errors.Join(delErr, remErr)
 }
 
 func (a *App) hasTaskRunStore() bool {
@@ -434,6 +491,7 @@ func (a *App) driveRemoveForTaskRunRepair(wsid string) error {
 			if err := a.manager.RemoveSession(w); err != nil {
 				return err
 			}
+			a.ensureAdmission().ReleaseSession(w)
 		}
 	}
 	return nil
@@ -609,6 +667,17 @@ func (a *App) startTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResult
 	if strings.TrimSpace(prompt) == "" {
 		prompt = fmt.Sprintf("Implement task %s/%s under TaskRun %s.", snap.PlanID, snap.TaskID, snap.TaskRunID)
 	}
+	contextBytes := len(approvedCtx.SettingsJSON) + len(prompt)
+	promptLogBytes := int64(len(prompt))
+	adm := a.ensureAdmission()
+	if err := adm.CheckContextBytes(contextBytes); err != nil {
+		abortCreated(err.Error())
+		return TaskRunStartResultDTO{}, err
+	}
+	if err := adm.CheckLogBytes(promptLogBytes); err != nil {
+		abortCreated(err.Error())
+		return TaskRunStartResultDTO{}, err
+	}
 
 	// Outside lock: allocate session WSID + broker/socket/MCP config with TASK_RUN_ID.
 	wsid, err := a.createSessionImpl(string(contract.ProviderClaude), snap.PlanID+"/"+snap.TaskID)
@@ -617,16 +686,12 @@ func (a *App) startTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResult
 		return TaskRunStartResultDTO{}, err
 	}
 	w := appcore.WSID(wsid)
-	rollbackWSID := func() {
-		_ = a.noteRegistryUncertainErr("taskrun_rollback_wsid", wsid, a.wsReg.DeleteUncommitted(wsid))
-		_ = a.manager.RemoveSession(w)
-	}
 
 	pre, err := a.allocateClaudeResources(w, snap.TaskRunID)
 	if err != nil {
-		rollbackWSID()
+		rbErr := a.rollbackTaskRunWSID(w, snap.TaskRunID)
 		abortCreated(err.Error())
-		return TaskRunStartResultDTO{}, err
+		return TaskRunStartResultDTO{}, errors.Join(err, rbErr)
 	}
 
 	// CS-B (workflowMu): re-verify currentness + durably append taskrun_bound{wsid}.
@@ -635,9 +700,9 @@ func (a *App) startTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResult
 	a.workflowMu.Unlock()
 	if err != nil {
 		pre.cleanup(a)
-		rollbackWSID()
+		rbErr := a.rollbackTaskRunWSID(w, snap.TaskRunID)
 		abortCreated(err.Error())
-		return TaskRunStartResultDTO{}, err
+		return TaskRunStartResultDTO{}, errors.Join(err, rbErr)
 	}
 
 	// Outside lock: claude.Start -> publish host -> CommitEntryBinding.
@@ -647,6 +712,13 @@ func (a *App) startTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResult
 		pre.cleanup(a)
 		return TaskRunStartResultDTO{}, err
 	}
+	ticket, err := a.beginPromptTurn(w, contextBytes, promptLogBytes)
+	if err != nil {
+		_ = a.manager.RejectSubmit(w, subID)
+		pre.cleanup(a)
+		return TaskRunStartResultDTO{}, err
+	}
+	defer ticket.Rollback()
 
 	commit, serr := a.startClaudeWithOptions(w, prompt, "", spec.RecordCase, approvedCtx.SettingsJSON, snap.TaskRunID, pre)
 	if serr != nil {
@@ -659,6 +731,7 @@ func (a *App) startTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResult
 	if aerr != nil {
 		return TaskRunStartResultDTO{}, aerr
 	}
+	ticket.Commit()
 	a.commitSessionIdentity(w, contract.ProviderClaude, a.hostSessionID(host), snap.PlanID+"/"+snap.TaskID)
 	if berr := trSvc.CommitEntryBinding(snap.TaskRunID); berr != nil {
 		a.noteRegistryWriteResult(w, contract.ProviderClaude, "commit_taskrun_binding", berr)
@@ -752,12 +825,23 @@ func (a *App) resumeTaskRunSession(wsid, prompt, recordCase string) (TaskRunStar
 	if strings.TrimSpace(prompt) == "" {
 		prompt = fmt.Sprintf("Resume task %s/%s under TaskRun %s.", approvedCtx.Snapshot.PlanID, approvedCtx.Snapshot.TaskID, trID)
 	}
+	contextBytes := len(approvedCtx.SettingsJSON) + len(prompt)
+	promptLogBytes := int64(len(prompt))
+	if err := a.checkPromptTurn(w, contextBytes, promptLogBytes); err != nil {
+		return TaskRunStartResultDTO{}, err
+	}
 	resume := a.registryResume(w)
 	taskLabel := approvedCtx.Snapshot.PlanID + "/" + approvedCtx.Snapshot.TaskID
 	subID, err := a.manager.BeginNewSessionSubmit(w, taskLabel)
 	if err != nil {
 		return TaskRunStartResultDTO{}, err
 	}
+	ticket, err := a.beginPromptTurn(w, contextBytes, promptLogBytes)
+	if err != nil {
+		_ = a.manager.RejectSubmit(w, subID)
+		return TaskRunStartResultDTO{}, err
+	}
+	defer ticket.Rollback()
 	commit, serr := a.startClaudeWithOptions(w, prompt, resume, recordCase, approvedCtx.SettingsJSON, trID, nil)
 	if serr != nil {
 		_ = a.manager.RejectSubmit(w, subID)
@@ -769,6 +853,7 @@ func (a *App) resumeTaskRunSession(wsid, prompt, recordCase string) (TaskRunStar
 	if aerr != nil {
 		return TaskRunStartResultDTO{}, aerr
 	}
+	ticket.Commit()
 	a.commitSessionIdentity(w, contract.ProviderClaude, a.hostSessionID(host), taskLabel)
 	if berr := a.taskRunSvc.CommitEntryBinding(trID); berr != nil {
 		a.noteRegistryWriteResult(w, contract.ProviderClaude, "commit_taskrun_binding", berr)
@@ -910,6 +995,11 @@ func (a *App) runImplementationEvidence(taskRunID, headRef string) (Implementati
 	if a.evidenceJournal == nil {
 		return ImplementationEvidenceDTO{}, errors.New("evidence: not initialized")
 	}
+	slotTok, aerr := a.ensureAdmission().AcquireEvidenceSlot()
+	if aerr != nil {
+		return ImplementationEvidenceDTO{}, aerr
+	}
+	defer slotTok.Release()
 
 	trSvc, err := a.ensureTaskRun()
 	if err != nil {
@@ -1750,7 +1840,7 @@ func (a *App) submitGate3(input Gate3SubmitInputDTO) (string, error) {
 	return a.submitGateRequest(svc, "gate3_promotion", "taskrun:"+input.TaskRunID, bindings)
 }
 
-// ---- D2a Audit Verification ----
+// ---- D2a Audit Verification & D4 Admission Status ----
 
 func (a *App) verifyAuditLog() (AuditVerifyResultDTO, error) {
 	if a.stateDir == "" {
@@ -1772,6 +1862,48 @@ func (a *App) verifyAuditLog() (AuditVerifyResultDTO, error) {
 	if err != nil {
 		dto.Error = err.Error()
 		return dto, err
+	}
+	return dto, nil
+}
+
+func (a *App) admissionStatus() (AdmissionSnapshotDTO, error) {
+	a.sweepAdmission()
+	snap := a.ensureAdmission().Snapshot()
+	active := make(map[string]int, len(snap.ActiveByProvider))
+	for p, n := range snap.ActiveByProvider {
+		active[string(p)] = n
+	}
+	parked := make(map[string]int, len(snap.ParkedByProvider))
+	for p, n := range snap.ParkedByProvider {
+		parked[string(p)] = n
+	}
+	dto := AdmissionSnapshotDTO{
+		ActiveByProvider:    active,
+		ParkedByProvider:    parked,
+		ActiveEvidenceSlots: snap.ActiveEvidenceSlots,
+	}
+	if snap.LastUsage != nil {
+		warnings := make([]AdmissionUsageWarningDTO, 0, len(snap.LastUsage.Warnings))
+		for _, w := range snap.LastUsage.Warnings {
+			warnings = append(warnings, AdmissionUsageWarningDTO{
+				Metric:    w.Metric,
+				Status:    string(w.Status),
+				Current:   w.Current,
+				Threshold: w.Threshold,
+				Message:   w.Message,
+			})
+		}
+		dto.LastUsage = &AdmissionUsageDTO{
+			CPUPercent:     snap.LastUsage.Reading.CPUPercent,
+			CPUStatus:      string(snap.LastUsage.Reading.CPUStatus),
+			RSSBytes:       snap.LastUsage.Reading.RSSBytes,
+			RSSStatus:      string(snap.LastUsage.Reading.RSSStatus),
+			Source:         snap.LastUsage.Reading.Source,
+			Warnings:       warnings,
+			UnknownMetrics: slices.Clone(snap.LastUsage.UnknownMetrics),
+			PartialMetrics: slices.Clone(snap.LastUsage.PartialMetrics),
+			EvaluatedAt:    snap.LastUsage.EvaluatedAt.UTC().Format(time.RFC3339Nano),
+		}
 	}
 	return dto, nil
 }
