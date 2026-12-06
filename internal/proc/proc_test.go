@@ -666,3 +666,68 @@ func TestSupervisorFirstCleanupSignalEventFiresOnlyWhenSent(t *testing.T) {
 		})
 	}
 }
+
+func TestLeaderExitedTrueWhileGroupCleanupPending(t *testing.T) {
+	var nilProc *Proc
+	if nilProc.LeaderExited() {
+		t.Fatal("nil Proc must report LeaderExited() == false")
+	}
+
+	p := bashProc(t, context.Background(), `echo ready; read -r _; exit 0`, time.Second)
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-releaseCleanup:
+		default:
+			close(releaseCleanup)
+		}
+		killAndReap(t, p)
+	})
+
+	p.mu.Lock()
+	p.cleanupSignal = func(pgid int, sig syscall.Signal) error {
+		close(cleanupStarted)
+		<-releaseCleanup
+		return syscall.Kill(-pgid, sig)
+	}
+	p.mu.Unlock()
+
+	buf := make([]byte, 8)
+	if _, err := p.Stdout.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	if p.LeaderExited() {
+		t.Fatal("LeaderExited() must be false while leader is still alive")
+	}
+	_, rd := drainStdout(p)
+
+	if _, err := p.Stdin.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-cleanupStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for cleanupGroup to start after leader exit")
+	}
+
+	if !p.LeaderExited() {
+		t.Fatal("LeaderExited() must be true immediately after leader exits, even while cleanup is pending")
+	}
+	select {
+	case <-p.Done():
+		t.Fatal("Done() must still be open while cleanupGroup is blocked")
+	default:
+	}
+
+	close(releaseCleanup)
+	ex := p.Wait()
+	if ex.Code != 0 {
+		t.Fatalf("code = %d, want 0", ex.Code)
+	}
+	rd.Wait()
+	if !p.LeaderExited() {
+		t.Fatal("LeaderExited() must remain true after Wait returns")
+	}
+}

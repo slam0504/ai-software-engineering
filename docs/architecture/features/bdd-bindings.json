@@ -96,6 +96,56 @@
       "scenario_id": "TCA-06",
       "file": "internal/gatepolicy/tca_test.go",
       "test_name": "TestTCAReconcileBindingsBaseCommit"
+    },
+    {
+      "scenario_id": "B3B-L1-01",
+      "file": "internal/packsmoke/archive_test.go",
+      "test_name": "TestVerifyArtifactIdentityAndDigest"
+    },
+    {
+      "scenario_id": "B3B-L1-02",
+      "file": "internal/packsmoke/archive_test.go",
+      "test_name": "TestSafeExtractValidZipAndTGZ"
+    },
+    {
+      "scenario_id": "B3B-L1-02",
+      "file": "internal/packsmoke/archive_test.go",
+      "test_name": "TestSafeExtractRejectsUnsafeArchives"
+    },
+    {
+      "scenario_id": "B3B-L1-03",
+      "file": "internal/packsmoke/runner_test.go",
+      "test_name": "TestRunnerNativeGateAndEnvSanitization"
+    },
+    {
+      "scenario_id": "B3B-L1-04",
+      "file": "internal/packsmoke/audit_test.go",
+      "test_name": "TestVerifyAuditStartupCheckpoint"
+    },
+    {
+      "scenario_id": "B3B-L1-05",
+      "file": "internal/packsmoke/audit_test.go",
+      "test_name": "TestVerifyAuditFrontendReadyCheckpoint"
+    },
+    {
+      "scenario_id": "B3B-L1-06",
+      "file": "internal/packsmoke/cli_probe_test.go",
+      "test_name": "TestVerifyBundledCLIs"
+    },
+    {
+      "scenario_id": "B3B-L1-06",
+      "file": "internal/packsmoke/cli_probe_test.go",
+      "test_name": "TestVerifyBundledCLIsFailureCases"
+    },
+    {
+      "scenario_id": "B3B-L1-07",
+      "file": "internal/packsmoke/runner_test.go",
+      "test_name": "TestRunnerDirectCustodyDeadlineAndTeardown"
+    },
+    {
+      "scenario_id": "B3B-L1-08",
+      "file": "internal/packsmoke/runner_test.go",
+      "test_name": "TestComputeOverallCrossCheckAndResultIOFailClosed"
     }
   ]
 }
