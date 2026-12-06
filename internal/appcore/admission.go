@@ -1012,12 +1012,13 @@ func (ac *AdmissionController) TryObserveSessionLogBytes(wsid WSID, delta int64)
 	if entry.logExceeded || overflow || next > ac.cfg.MaxLogBytes {
 		first := !entry.logExceeded
 		entry.logExceeded = true
-		return LogObserveResult{
+		res := LogObserveResult{
 			Allowed:       false,
 			Total:         entry.logBytes,
 			Exceeded:      true,
 			FirstExceeded: first,
-		}, &AdmissionError{
+		}
+		err := &AdmissionError{
 			Dimension: "log_bytes",
 			Provider:  entry.provider,
 			WSID:      wsid,
@@ -1025,6 +1026,7 @@ func (ac *AdmissionController) TryObserveSessionLogBytes(wsid WSID, delta int64)
 			Limit:     ac.cfg.MaxLogBytes,
 			Reason:    fmt.Sprintf("cumulative log volume %d bytes exceeds limit %d bytes", next, ac.cfg.MaxLogBytes),
 		}
+		return res, err
 	}
 
 	entry.logBytes += delta
