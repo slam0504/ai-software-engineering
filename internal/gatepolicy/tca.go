@@ -15,6 +15,8 @@ package gatepolicy
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,6 +103,13 @@ type TCAPolicy struct {
 	// and is wired by app.go, mirroring how Gate2Policy's four current*
 	// funcs are constructed there.
 	currentOracleDigest func(decl evidence.OracleDecl) (string, error)
+
+	// repoRoot optionally pins the personal/local/own-repo canonical trust
+	// boundary for D3 immediate target enforcement. When empty, static
+	// trust-boundary checks (traversal, remote URLs/UNC, external absolute
+	// paths) still apply; when non-empty, filesystem path/symlink resolution
+	// is additionally verified to remain inside canonical repoRoot.
+	repoRoot string
 }
 
 var _ gate.GatePolicy = (*TCAPolicy)(nil)
@@ -114,13 +123,40 @@ func NewTCAPolicy(ev EvidenceStore, gates GateReader, loader TCALoader, g plan.G
 	return &TCAPolicy{ev: ev, gates: gates, loader: loader, git: g, currentOracleDigest: currentOracleDigest}
 }
 
+// NewTCAPolicyWithRepoRoot returns a TCAPolicy bound to repoRoot as its
+// canonical D3 personal/local/own-repo trust boundary.
+func NewTCAPolicyWithRepoRoot(ev EvidenceStore, gates GateReader, loader TCALoader, g plan.GitRunner,
+	currentOracleDigest func(decl evidence.OracleDecl) (string, error), repoRoot string) gate.GatePolicy {
+	return &TCAPolicy{
+		ev:                  ev,
+		gates:               gates,
+		loader:              loader,
+		git:                 g,
+		currentOracleDigest: currentOracleDigest,
+		repoRoot:            repoRoot,
+	}
+}
+
+// WithRepoRoot returns a copy of TCAPolicy with repoRoot set as its canonical
+// D3 trust boundary.
+func (p *TCAPolicy) WithRepoRoot(repoRoot string) *TCAPolicy {
+	cp := *p
+	cp.repoRoot = repoRoot
+	return &cp
+}
+
 // ValidateRequest checks the TCA binding schema and the subject shape
 // ("task:<plan_id>/<task_id>"). Unlike Gate2Policy, no lineage/plan read
 // happens here — the descriptor and gate2 cross-checks are §3.4 decision-
 // time business rules (BuildDecision), not request-shape validation.
 func (p *TCAPolicy) ValidateRequest(req gate.GateRequest) error {
-	if _, _, ok := taskRefFromSubject(req.Subject); !ok {
-		return fmt.Errorf("gatepolicy: tca subject must have shape %q, got %q", "task:<plan_id>/<task_id>", req.Subject)
+	if _, _, err := parseAndValidateTCASubject(req.Subject); err != nil {
+		return err
+	}
+	if p.repoRoot != "" {
+		if _, err := ValidateTrustedTarget(p.repoRoot, "."); err != nil {
+			return err
+		}
 	}
 	return validateTCABindings(req.Bindings)
 }
@@ -142,9 +178,14 @@ func (p *TCAPolicy) BuildDecision(req gate.GateRequest, decision string, input g
 		return nil, fmt.Errorf("gatepolicy: tca does not accept risk selections")
 	}
 
-	planID, taskID, ok := taskRefFromSubject(req.Subject)
-	if !ok {
-		return nil, fmt.Errorf("gatepolicy: tca subject must have shape %q, got %q", "task:<plan_id>/<task_id>", req.Subject)
+	planID, taskID, err := parseAndValidateTCASubject(req.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if p.repoRoot != "" {
+		if _, err := ValidateTrustedTarget(p.repoRoot, "."); err != nil {
+			return nil, err
+		}
 	}
 
 	gate2B, _ := findBinding(req.Bindings, "gate2_approval", "")
@@ -190,6 +231,9 @@ func (p *TCAPolicy) BuildDecision(req gate.GateRequest, decision string, input g
 	// runner's own fail-closed check (task-21 ledger note).
 	if len(tc.ExpectedFailure.TestIDs) == 0 || tc.ExpectedFailure.Matcher == "" {
 		return nil, fmt.Errorf("gatepolicy: tca task %q committed test_contract has empty matcher/test_ids", taskID)
+	}
+	if err := ValidateTrustedCommand(p.repoRoot, tc.Command); err != nil {
+		return nil, err
 	}
 
 	redB, _ := findBinding(req.Bindings, "evidence_run", "expected_red")
@@ -357,6 +401,34 @@ func (p *TCAPolicy) ReconcileBindings(rec gate.ApprovalRecord) ([]gate.StaleCaus
 		}
 	}
 
+	if p.repoRoot != "" {
+		if _, err := ValidateTrustedTarget(p.repoRoot, "."); err != nil {
+			return nil, err
+		}
+		planID, taskID, err := parseAndValidateTCASubject(rec.Subject)
+		if err != nil {
+			return nil, err
+		}
+		baseDigest := bindingDigest(rec.Bindings, "base_commit")
+		if baseDigest == "" {
+			return nil, errors.New("gatepolicy: tca record missing base_commit binding")
+		}
+		if p.loader == nil {
+			return nil, errors.New("gatepolicy: tca loader must not be nil")
+		}
+		pl, _, err := p.loader.LoadAt(gitOID(baseDigest), planID)
+		if err != nil {
+			return nil, fmt.Errorf("gatepolicy: tca load plan %q at %s: %w", planID, gitOID(baseDigest), err)
+		}
+		task, tok := taskByID(pl, taskID)
+		if !tok {
+			return nil, fmt.Errorf("gatepolicy: tca task %q not found in plan %q at %s", taskID, planID, gitOID(baseDigest))
+		}
+		if err := ValidateTrustedCommand(p.repoRoot, task.TestContract.Command); err != nil {
+			return nil, err
+		}
+	}
+
 	if oracleB, ok := findBinding(rec.Bindings, "oracle_surface", ""); ok {
 		baseDigest := bindingDigest(rec.Bindings, "base_commit")
 		if baseDigest == "" {
@@ -401,6 +473,20 @@ func taskRefFromSubject(subject string) (planID, taskID string, ok bool) {
 		return "", "", false
 	}
 	return planID, taskID, true
+}
+
+func parseAndValidateTCASubject(subject string) (planID, taskID string, err error) {
+	planID, taskID, ok := taskRefFromSubject(subject)
+	if !ok {
+		return "", "", fmt.Errorf("gatepolicy: tca subject must have shape %q, got %q", "task:<plan_id>/<task_id>", subject)
+	}
+	if err := validateTrustedIdentifier("plan_id", planID); err != nil {
+		return "", "", err
+	}
+	if err := validateTrustedIdentifier("task_id", taskID); err != nil {
+		return "", "", err
+	}
+	return planID, taskID, nil
 }
 
 // findBinding returns the (kind,role) binding, if present. Unlike gate2.go's
@@ -454,4 +540,243 @@ func validateTCABindings(bs []gate.Binding) error {
 		}
 	}
 	return nil
+}
+
+// ErrUntrustedTarget is returned when a TCA target, command, or workspace path
+// falls outside the D3 personal/local/own-repo trust boundary (decision #7:
+// "在此之前 TCA runner 明文拒絕信任邊界外的目標").
+var ErrUntrustedTarget = errors.New("gatepolicy: tca target outside trust boundary")
+
+var (
+	reURLScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+	reSCPRemote = regexp.MustCompile(`^[^/\s\\]+@[^/\s\\:]+:`)
+)
+
+// ValidateTrustedTarget enforces the immediate D3 trust-boundary guard for
+// target relative to repoRoot. It rejects empty paths, NUL bytes, remote URLs,
+// SCP remotes, UNC/network paths, ".." traversal segments, external absolute
+// paths outside canonical repoRoot, and live or dangling symlink escapes.
+// On success it returns the canonicalized path inside repoRoot.
+func ValidateTrustedTarget(repoRoot, target string) (string, error) {
+	if repoRoot == "" {
+		return "", fmt.Errorf("%w: repo root must not be empty", ErrUntrustedTarget)
+	}
+	if target == "" {
+		return "", fmt.Errorf("%w: target must not be empty", ErrUntrustedTarget)
+	}
+	if err := checkUntrustedTargetSyntax("repo root", repoRoot); err != nil {
+		return "", err
+	}
+	if err := checkUntrustedTargetSyntax("target", target); err != nil {
+		return "", err
+	}
+	if hasTraversalSegment(target) {
+		return "", fmt.Errorf("%w: target %q contains path traversal", ErrUntrustedTarget, target)
+	}
+	if hasTraversalSegment(repoRoot) {
+		return "", fmt.Errorf("%w: repo root %q contains path traversal", ErrUntrustedTarget, repoRoot)
+	}
+	if strings.ContainsRune(repoRoot, '\\') {
+		return "", fmt.Errorf("%w: repo root %q contains unsupported backslash path separator", ErrUntrustedTarget, repoRoot)
+	}
+	if strings.ContainsRune(target, '\\') {
+		return "", fmt.Errorf("%w: target %q contains unsupported backslash path separator", ErrUntrustedTarget, target)
+	}
+
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve repo root %q: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: canonicalize repo root %q: %v", ErrUntrustedTarget, repoRoot, err)
+	}
+	rootInfo, err := os.Stat(canonicalRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return "", fmt.Errorf("%w: repo root %q is not an accessible local directory", ErrUntrustedTarget, repoRoot)
+	}
+
+	var candidate string
+	if filepath.IsAbs(target) {
+		candidate = filepath.Clean(target)
+	} else {
+		candidate = filepath.Join(canonicalRoot, filepath.FromSlash(target))
+	}
+
+	return resolveWithinCanonicalRoot(canonicalRoot, target, candidate)
+}
+
+// ValidateTrustedRepo verifies repoRoot is an accessible local git repository
+// inside the D3 personal/local/own-repo trust boundary.
+func ValidateTrustedRepo(repoRoot string) (string, error) {
+	canonicalRoot, err := ValidateTrustedTarget(repoRoot, ".")
+	if err != nil {
+		return "", err
+	}
+	gitEntry := filepath.Join(canonicalRoot, ".git")
+	if _, err := os.Lstat(gitEntry); err != nil {
+		return "", fmt.Errorf("%w: repo root %q is not a local git repository", ErrUntrustedTarget, repoRoot)
+	}
+	if _, err := ValidateTrustedTarget(canonicalRoot, ".git"); err != nil {
+		return "", fmt.Errorf("%w: repo .git entry escapes boundary: %v", ErrUntrustedTarget, err)
+	}
+	return canonicalRoot, nil
+}
+
+// ValidateTrustedCommand validates a TCA TestContract Command against the D3
+// trust boundary. When repoRoot is non-empty, path-like executables and
+// path-like arguments are additionally resolved against canonical repoRoot to
+// block symlink and external-path escapes.
+func ValidateTrustedCommand(repoRoot string, cmd plan.Command) error {
+	if cmd.Executable == "" {
+		return fmt.Errorf("%w: command executable must not be empty", ErrUntrustedTarget)
+	}
+	if err := validateCommandToken(repoRoot, "executable", cmd.Executable, true); err != nil {
+		return err
+	}
+	for i, arg := range cmd.Argv {
+		label := fmt.Sprintf("argv[%d]", i)
+		if err := validateCommandToken(repoRoot, label, arg, false); err != nil {
+			return err
+		}
+		if _, val, hasEq := strings.Cut(arg, "="); hasEq && val != "" {
+			if err := validateCommandToken(repoRoot, label+" value", val, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateCommandToken(repoRoot, label, token string, isExecutable bool) error {
+	if err := checkUntrustedTargetSyntax(label, token); err != nil {
+		return err
+	}
+	if hasTraversalSegment(token) {
+		return fmt.Errorf("%w: %s %q contains path traversal", ErrUntrustedTarget, label, token)
+	}
+	if strings.ContainsRune(token, '\\') {
+		return fmt.Errorf("%w: %s %q contains unsupported backslash path separator", ErrUntrustedTarget, label, token)
+	}
+
+	isAbs := filepath.IsAbs(token) || strings.HasPrefix(token, "/")
+	hasPathSep := strings.ContainsRune(token, '/')
+
+	if isAbs {
+		if repoRoot == "" {
+			return fmt.Errorf("%w: %s %q uses external absolute path outside repo trust boundary", ErrUntrustedTarget, label, token)
+		}
+		if _, err := ValidateTrustedTarget(repoRoot, token); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	if repoRoot != "" {
+		if isExecutable && hasPathSep {
+			if _, err := ValidateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+			return nil
+		}
+		if strings.HasPrefix(token, "./") || hasPathSep {
+			// Check explicit relative paths or path-like arguments against repoRoot.
+			// Note: Go package wildcards such as "./internal/..." are safe because
+			// resolveWithinCanonicalRoot checks the existing ancestor directory
+			// inside canonicalRoot.
+			if _, err := ValidateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+			return nil
+		}
+		// Bare filename arguments (e.g. "run.sh") that exist on disk inside
+		// repoRoot must also be checked in case they are symlinks escaping the
+		// repo boundary.
+		if _, lerr := os.Lstat(filepath.Join(repoRoot, token)); lerr == nil {
+			if _, err := ValidateTrustedTarget(repoRoot, token); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateTrustedIdentifier(label, val string) error {
+	if err := checkUntrustedTargetSyntax(label, val); err != nil {
+		return err
+	}
+	if hasTraversalSegment(val) || strings.ContainsAny(val, `/\`) {
+		return fmt.Errorf("%w: %s %q contains invalid path separator or traversal", ErrUntrustedTarget, label, val)
+	}
+	return nil
+}
+
+func checkUntrustedTargetSyntax(label, s string) error {
+	if strings.ContainsRune(s, 0) {
+		return fmt.Errorf("%w: %s contains NUL byte", ErrUntrustedTarget, label)
+	}
+	if strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, "//") {
+		return fmt.Errorf("%w: %s %q uses untrusted UNC/network path", ErrUntrustedTarget, label, s)
+	}
+	if reURLScheme.MatchString(s) || strings.Contains(s, "://") {
+		return fmt.Errorf("%w: %s %q uses untrusted remote URL", ErrUntrustedTarget, label, s)
+	}
+	if reSCPRemote.MatchString(s) {
+		return fmt.Errorf("%w: %s %q uses untrusted remote target", ErrUntrustedTarget, label, s)
+	}
+	return nil
+}
+
+func hasTraversalSegment(s string) bool {
+	normalized := strings.ReplaceAll(s, `\`, "/")
+	return slices.Contains(strings.Split(normalized, "/"), "..")
+}
+
+func isWithinCanonicalRoot(canonicalRoot, candidate string) bool {
+	return candidate == canonicalRoot || strings.HasPrefix(candidate, canonicalRoot+string(filepath.Separator))
+}
+
+func resolveWithinCanonicalRoot(canonicalRoot, originalTarget, candidate string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err == nil {
+		if !isWithinCanonicalRoot(canonicalRoot, resolved) {
+			return "", fmt.Errorf("%w: target %q resolves to %q outside repo root %q", ErrUntrustedTarget, originalTarget, resolved, canonicalRoot)
+		}
+		return resolved, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: target %q cannot be resolved safely: %v", ErrUntrustedTarget, originalTarget, err)
+	}
+
+	cur := candidate
+	var relTail []string
+	for {
+		_, lerr := os.Lstat(cur)
+		if lerr == nil {
+			resolvedAncestor, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "", fmt.Errorf("%w: target %q traverses dangling or unresolvable symlink %q", ErrUntrustedTarget, originalTarget, cur)
+			}
+			if !isWithinCanonicalRoot(canonicalRoot, resolvedAncestor) {
+				return "", fmt.Errorf("%w: target %q resolves via %q to %q outside repo root %q", ErrUntrustedTarget, originalTarget, cur, resolvedAncestor, canonicalRoot)
+			}
+			out := resolvedAncestor
+			for i := len(relTail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, relTail[i])
+			}
+			if !isWithinCanonicalRoot(canonicalRoot, out) {
+				return "", fmt.Errorf("%w: target %q escapes repo root %q", ErrUntrustedTarget, originalTarget, canonicalRoot)
+			}
+			return out, nil
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: lstat %q: %v", ErrUntrustedTarget, cur, lerr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("%w: target %q outside repo root %q", ErrUntrustedTarget, originalTarget, canonicalRoot)
+		}
+		relTail = append(relTail, filepath.Base(cur))
+		cur = parent
+	}
 }

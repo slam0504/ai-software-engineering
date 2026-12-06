@@ -43,8 +43,9 @@ import (
 	"github.com/slam0504/sdlc-workbench/internal/spec"
 )
 
-// ErrUntrustedTarget is returned when an implementation evidence repo root,
-// target path, or command falls outside the local repo trust boundary.
+// ErrUntrustedTarget is returned when an evidence runner repo root, target
+// path, or command falls outside the D3 personal/local/own-repo trust boundary
+// ("在此之前 TCA runner 明文拒絕信任邊界外的目標").
 var ErrUntrustedTarget = errors.New("evidence: tca target outside trust boundary")
 
 var (
@@ -166,6 +167,19 @@ func Run(ctx context.Context, repoRoot, casDir, registryPath string, ld ContextL
 		outputLimit = defaultOutputLimit
 	}
 
+	// Enforce the immediate D3 trust-boundary guard before loading or
+	// spawning any git/test subprocess.
+	canonicalRoot, err := validateTrustedRepo(repoRoot)
+	if err != nil {
+		return EvidenceRun{}, fmt.Errorf("evidence: run: %w", err)
+	}
+	if err := validateTrustedRunInputs(casDir, registryPath, rs); err != nil {
+		return EvidenceRun{}, fmt.Errorf("evidence: run: %w", err)
+	}
+	if ld == nil || ulid == nil || now == nil {
+		return EvidenceRun{}, fmt.Errorf("evidence: run: loader, ulid, and now callbacks are required")
+	}
+
 	pl, _, err := ld.LoadAt(rs.PlanCommit, rs.PlanID)
 	if err != nil {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: load plan at %s: %w", rs.PlanCommit, err)
@@ -174,29 +188,35 @@ func Run(ctx context.Context, repoRoot, casDir, registryPath string, ld ContextL
 	if !ok {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: task %q not found in plan %q at %s", rs.TaskID, rs.PlanID, rs.PlanCommit)
 	}
+	if err := validateTrustedCommand(canonicalRoot, task.TestContract.Command); err != nil {
+		return EvidenceRun{}, fmt.Errorf("evidence: run: %w", err)
+	}
 	oracleDecl, err := ld.LoadOracleAt(rs.PlanCommit)
 	if err != nil {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: load oracle decl at %s: %w", rs.PlanCommit, err)
 	}
+	if err := validateTrustedOracleDecl(canonicalRoot, oracleDecl); err != nil {
+		return EvidenceRun{}, fmt.Errorf("evidence: run: %w", err)
+	}
 
-	gitRunner := repoGitRunner{root: repoRoot}
+	gitRunner := repoGitRunner{root: canonicalRoot}
 	if err := plan.VerifyLineage(gitRunner, rs.PlanCommit, rs.TestCommit, oracleDecl.Match); err != nil {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: %w", err)
 	}
 
-	gitRepo := spec.NewGitRepo(repoRoot, oracleDecl.Scope())
+	gitRepo := spec.NewGitRepo(canonicalRoot, oracleDecl.Scope())
 	oracleDigest, err := OracleDigestAt(gitRepo, oracleDecl, rs.TestCommit)
 	if err != nil {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: recompute oracle surface digest: %w", err)
 	}
 
 	evidenceID := ulid()
-	w, err := NewWorktree(repoRoot, rs.TestCommit, registryPath, evidenceID)
+	w, err := NewWorktree(canonicalRoot, rs.TestCommit, registryPath, evidenceID)
 	if err != nil {
 		return EvidenceRun{}, fmt.Errorf("evidence: run: new worktree: %w", err)
 	}
 	defer func() {
-		if rmErr := w.Remove(repoRoot, registryPath); rmErr != nil && err == nil {
+		if rmErr := w.Remove(canonicalRoot, registryPath); rmErr != nil && err == nil {
 			err = fmt.Errorf("evidence: run: remove worktree: %w", rmErr)
 			run = EvidenceRun{}
 		}
@@ -322,8 +342,16 @@ func (g repoGitRunner) Git(args ...string) ([]byte, error) {
 // classifiable EvidenceRun. err is non-nil only for a runner-level failure
 // (e.g. the command could not even be started).
 func runCommand(ctx context.Context, dir string, command plan.Command, timeout time.Duration, outputLimit int) (exitCode int, stdout, stderr []byte, abortReason string, err error) {
+	canonicalDir, err := validateTrustedWorkDir(dir)
+	if err != nil {
+		return 0, nil, nil, "", fmt.Errorf("evidence: run command: %w", err)
+	}
+	if err := validateTrustedCommand(canonicalDir, command); err != nil {
+		return 0, nil, nil, "", fmt.Errorf("evidence: run command: %w", err)
+	}
+
 	cmd := exec.Command(command.Executable, command.Argv...)
-	cmd.Dir = dir
+	cmd.Dir = canonicalDir
 	cmd.Env = filteredEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -493,6 +521,8 @@ func (c *limitedCapture) Bytes() []byte {
 	return out
 }
 
+// --- D3 Immediate Trust-Boundary Guard --------------------------------------
+
 func validateTrustedRepo(repoRoot string) (string, error) {
 	if repoRoot == "" {
 		return "", fmt.Errorf("%w: repo root must not be empty", ErrUntrustedTarget)
@@ -502,6 +532,9 @@ func validateTrustedRepo(repoRoot string) (string, error) {
 	}
 	if hasTraversalSegment(repoRoot) {
 		return "", fmt.Errorf("%w: repo root %q contains path traversal", ErrUntrustedTarget, repoRoot)
+	}
+	if strings.ContainsRune(repoRoot, '\\') {
+		return "", fmt.Errorf("%w: repo root %q contains unsupported backslash path separator", ErrUntrustedTarget, repoRoot)
 	}
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
@@ -529,6 +562,58 @@ func validateTrustedRepo(repoRoot string) (string, error) {
 		return "", fmt.Errorf("%w: repo .git entry escapes boundary: %v", ErrUntrustedTarget, err)
 	}
 	return canonicalRoot, nil
+}
+
+func validateTrustedWorkDir(dir string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("%w: work dir must not be empty", ErrUntrustedTarget)
+	}
+	if err := checkUntrustedTargetSyntax("work dir", dir); err != nil {
+		return "", err
+	}
+	if hasTraversalSegment(dir) {
+		return "", fmt.Errorf("%w: work dir %q contains path traversal", ErrUntrustedTarget, dir)
+	}
+	if strings.ContainsRune(dir, '\\') {
+		return "", fmt.Errorf("%w: work dir %q contains unsupported backslash path separator", ErrUntrustedTarget, dir)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve work dir %q: %v", ErrUntrustedTarget, dir, err)
+	}
+	linfo, err := os.Lstat(absDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: work dir %q is not an accessible local directory: %v", ErrUntrustedTarget, dir, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: work dir %q must not be a symlink", ErrUntrustedTarget, dir)
+	}
+	if !linfo.IsDir() {
+		return "", fmt.Errorf("%w: work dir %q is not a local directory", ErrUntrustedTarget, dir)
+	}
+	return validateTrustedTarget(absDir, ".")
+}
+
+func validateTrustedRunInputs(casDir, registryPath string, rs RunSpec) error {
+	if err := validateTrustedStatePath("cas_dir", casDir); err != nil {
+		return err
+	}
+	if err := validateTrustedStatePath("registry_path", registryPath); err != nil {
+		return err
+	}
+	if err := validateTrustedIdentifier("plan_id", rs.PlanID); err != nil {
+		return err
+	}
+	if err := validateTrustedIdentifier("task_id", rs.TaskID); err != nil {
+		return err
+	}
+	if err := validateTrustedCommitRef("plan_commit", rs.PlanCommit); err != nil {
+		return err
+	}
+	if err := validateTrustedCommitRef("test_commit", rs.TestCommit); err != nil {
+		return err
+	}
+	return nil
 }
 
 func validateTrustedStatePath(label, p string) error {
@@ -573,6 +658,25 @@ func validateTrustedCommitRef(label, ref string) error {
 	return nil
 }
 
+func validateTrustedOracleDecl(canonicalRoot string, decl OracleDecl) error {
+	for _, p := range decl.Patterns {
+		if p == "" {
+			return fmt.Errorf("%w: oracle pattern must not be empty", ErrUntrustedTarget)
+		}
+		if err := checkUntrustedTargetSyntax("oracle pattern", p); err != nil {
+			return err
+		}
+		if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+			return fmt.Errorf("%w: oracle pattern %q must be relative to repo root", ErrUntrustedTarget, p)
+		}
+		target := strings.TrimSuffix(p, "/**")
+		if _, err := validateTrustedTarget(canonicalRoot, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateTrustedTarget(repoRoot, target string) (string, error) {
 	if repoRoot == "" {
 		return "", fmt.Errorf("%w: repo root must not be empty", ErrUntrustedTarget)
@@ -592,6 +696,12 @@ func validateTrustedTarget(repoRoot, target string) (string, error) {
 	if hasTraversalSegment(repoRoot) {
 		return "", fmt.Errorf("%w: repo root %q contains path traversal", ErrUntrustedTarget, repoRoot)
 	}
+	if strings.ContainsRune(repoRoot, '\\') {
+		return "", fmt.Errorf("%w: repo root %q contains unsupported backslash path separator", ErrUntrustedTarget, repoRoot)
+	}
+	if strings.ContainsRune(target, '\\') {
+		return "", fmt.Errorf("%w: target %q contains unsupported backslash path separator", ErrUntrustedTarget, target)
+	}
 
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
@@ -607,10 +717,10 @@ func validateTrustedTarget(repoRoot, target string) (string, error) {
 	}
 
 	var candidate string
-	if filepath.IsAbs(target) || strings.HasPrefix(target, `\`) {
+	if filepath.IsAbs(target) {
 		candidate = filepath.Clean(target)
 	} else {
-		candidate = filepath.Join(canonicalRoot, filepath.FromSlash(strings.ReplaceAll(target, `\`, "/")))
+		candidate = filepath.Join(canonicalRoot, filepath.FromSlash(target))
 	}
 
 	return resolveWithinCanonicalRoot(canonicalRoot, target, candidate)
@@ -644,9 +754,12 @@ func validateCommandToken(repoRoot, label, token string, isExecutable bool) erro
 	if hasTraversalSegment(token) {
 		return fmt.Errorf("%w: %s %q contains path traversal", ErrUntrustedTarget, label, token)
 	}
+	if strings.ContainsRune(token, '\\') {
+		return fmt.Errorf("%w: %s %q contains unsupported backslash path separator", ErrUntrustedTarget, label, token)
+	}
 
-	isAbs := filepath.IsAbs(token) || strings.HasPrefix(token, "/") || strings.HasPrefix(token, `\`)
-	hasPathSep := strings.ContainsAny(token, `/\`)
+	isAbs := filepath.IsAbs(token) || strings.HasPrefix(token, "/")
+	hasPathSep := strings.ContainsRune(token, '/')
 
 	if isAbs {
 		if repoRoot == "" {
@@ -665,7 +778,7 @@ func validateCommandToken(repoRoot, label, token string, isExecutable bool) erro
 			}
 			return nil
 		}
-		if strings.HasPrefix(token, "./") || strings.HasPrefix(token, `.\`) || hasPathSep {
+		if strings.HasPrefix(token, "./") || hasPathSep {
 			if _, err := validateTrustedTarget(repoRoot, token); err != nil {
 				return err
 			}

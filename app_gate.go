@@ -94,8 +94,8 @@ func (a *App) ensureGate() (*gate.Service, error) {
 			"gate1": gate.NewGate1Policy(currentSpecManifest),
 			"gate2": gatepolicy.NewGate2Policy(a.planLoader, a.planGit,
 				currentPlanManifest, currentSpecManifest, currentRiskPolicyDigest, currentPermissionManifest),
-			"test_contract_approval": gatepolicy.NewTCAPolicy(appEvidenceStore{a: a}, appGateReader{a: a},
-				a.planLoader, a.planGit, currentOracleDigest),
+			"test_contract_approval": gatepolicy.NewTCAPolicyWithRepoRoot(appEvidenceStore{a: a}, appGateReader{a: a},
+				a.planLoader, a.planGit, currentOracleDigest, root),
 			"gate3_promotion": gatepolicy.NewGate3Policy(a.gate3Deps()),
 		}
 		a.gateReg = reg // Task 24：submitGateRequest 的 §3.8 (2) pre-validation 用

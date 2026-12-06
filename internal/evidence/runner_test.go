@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -686,5 +687,403 @@ func TestEvidenceRunDigest_DeterministicAndTamperEvident(t *testing.T) {
 	d5, _ := EvidenceRunDigest(tampered3)
 	if d5 == d1 {
 		t.Fatal("ExitCode tamper must change digest")
+	}
+}
+
+// ---- D3 Immediate Trust-Boundary Guard Tests --------------------------------
+// (Reuses plantMarkerScript, prependFakeGitToPath, and assertMarkerUntouched
+// defined in impl_evidence_test.go.)
+
+type spyContextLoader struct {
+	inner  ContextLoader
+	called *bool
+}
+
+func (s spyContextLoader) LoadAt(commitOID, planID string) (plan.Plan, plan.RiskPolicy, error) {
+	*s.called = true
+	return s.inner.LoadAt(commitOID, planID)
+}
+
+func (s spyContextLoader) LoadOracleAt(commitOID string) (OracleDecl, error) {
+	*s.called = true
+	return s.inner.LoadOracleAt(commitOID)
+}
+
+func TestRun_D3RejectsUntrustedRepoRootsAndInputsBeforeSubprocess(t *testing.T) {
+	realRepo := newRunnerFixtureRepo(t)
+	commit := headOID(t, realRepo)
+	casDir, registryPath := runFixtureDirs(t)
+
+	nonGitDir := t.TempDir()
+	symlinkRepo := filepath.Join(t.TempDir(), "symlink-repo")
+	if err := os.Symlink(realRepo, symlinkRepo); err != nil {
+		t.Fatal(err)
+	}
+	outsideGit := t.TempDir()
+	escapingGitRepo := t.TempDir()
+	if err := os.Symlink(outsideGit, filepath.Join(escapingGitRepo, ".git")); err != nil {
+		t.Fatal(err)
+	}
+
+	gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+	prependFakeGitToPath(t, gitMarker)
+
+	validRS := RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: commit, TestCommit: commit}
+
+	cases := []struct {
+		name         string
+		repoRoot     string
+		casDir       string
+		registryPath string
+		rs           RunSpec
+	}{
+		{name: "empty repoRoot", repoRoot: "", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "non-existent repoRoot", repoRoot: filepath.Join(t.TempDir(), "missing"), casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "non-git directory", repoRoot: nonGitDir, casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "symlinked repoRoot", repoRoot: symlinkRepo, casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "escaping .git symlink", repoRoot: escapingGitRepo, casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "dot-dot traversal repoRoot", repoRoot: realRepo + "/../" + filepath.Base(realRepo), casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "backslash dot-dot repoRoot", repoRoot: realRepo + `\..\evil`, casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "nul byte repoRoot", repoRoot: realRepo + "\x00evil", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "UNC backslash repoRoot", repoRoot: `\\fileserver\share\repo`, casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "UNC forward slash repoRoot", repoRoot: "//fileserver/share/repo", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "https remote repoRoot", repoRoot: "https://github.com/untrusted/repo.git", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "ssh remote repoRoot", repoRoot: "ssh://git@github.com/untrusted/repo.git", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "git remote repoRoot", repoRoot: "git://example.com/repo.git", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "file url repoRoot", repoRoot: "file:///tmp/repo", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "scp remote repoRoot", repoRoot: "git@github.com:untrusted/repo.git", casDir: casDir, registryPath: registryPath, rs: validRS},
+		{name: "remote casDir", repoRoot: realRepo, casDir: "https://evil.example/cas", registryPath: registryPath, rs: validRS},
+		{name: "UNC casDir", repoRoot: realRepo, casDir: `\\fileserver\share\cas`, registryPath: registryPath, rs: validRS},
+		{name: "traversal casDir", repoRoot: realRepo, casDir: "../outside/cas", registryPath: registryPath, rs: validRS},
+		{name: "UNC registryPath", repoRoot: realRepo, casDir: casDir, registryPath: "//fileserver/share/wt.jsonl", rs: validRS},
+		{name: "scp registryPath", repoRoot: realRepo, casDir: casDir, registryPath: "git@host:wt.jsonl", rs: validRS},
+		{name: "traversal registryPath", repoRoot: realRepo, casDir: casDir, registryPath: "../outside/wt.jsonl", rs: validRS},
+		{name: "traversal PlanID", repoRoot: realRepo, casDir: casDir, registryPath: registryPath, rs: RunSpec{Kind: "expected_red", PlanID: "../P1", TaskID: "T1", PlanCommit: commit, TestCommit: commit}},
+		{name: "slash in TaskID", repoRoot: realRepo, casDir: casDir, registryPath: registryPath, rs: RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1/evil", PlanCommit: commit, TestCommit: commit}},
+		{name: "flag injection PlanCommit", repoRoot: realRepo, casDir: casDir, registryPath: registryPath, rs: RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: "--upload-pack=evil", TestCommit: commit}},
+		{name: "range syntax TestCommit", repoRoot: realRepo, casDir: casDir, registryPath: registryPath, rs: RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: commit, TestCommit: commit + "..HEAD"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loaderCalled := false
+			ulidCalled := false
+			ld := spyContextLoader{inner: fakeLoader{pl: testPlan(), oracle: testOracle()}, called: &loaderCalled}
+			_, err := Run(context.Background(), tc.repoRoot, tc.casDir, tc.registryPath, ld, tc.rs, func() string {
+				ulidCalled = true
+				return evID(t, "d3")
+			}, testNow)
+			if !errors.Is(err, ErrUntrustedTarget) {
+				t.Fatalf("expected ErrUntrustedTarget, got %v", err)
+			}
+			if loaderCalled {
+				t.Fatal("ContextLoader must not be called when repoRoot/inputs fail D3 trust boundary")
+			}
+			if ulidCalled {
+				t.Fatal("ulid callback must not be called when repoRoot/inputs fail D3 trust boundary")
+			}
+			assertMarkerUntouched(t, gitMarker, "git")
+		})
+	}
+}
+
+func TestRun_D3RejectsUntrustedCommandsBeforeSubprocess(t *testing.T) {
+	baseDir := t.TempDir()
+	root := filepath.Join(baseDir, "repo")
+	outsideDir := filepath.Join(baseDir, "outside")
+	prefixCollisionDir := filepath.Join(baseDir, "repo-evil")
+	for _, d := range []string{filepath.Join(root, "scripts"), outsideDir, prefixCollisionDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitT(t, root, "init", "-q")
+	runGitT(t, root, "config", "user.email", "t@t.com")
+	runGitT(t, root, "config", "user.name", "t")
+	writeFileT(t, root, "run_test.sh", "#!/bin/sh\nexit 0\n")
+	writeFileT(t, root, "scripts/run.sh", "#!/bin/sh\nexit 0\n")
+	runGitT(t, root, "add", "-A")
+	runGitT(t, root, "commit", "-q", "-m", "baseline")
+	planCommit := headOID(t, root)
+
+	cmdMarker := filepath.Join(t.TempDir(), "cmd-invoked")
+	outsideScript := plantMarkerScript(t, outsideDir, "evil.sh", cmdMarker)
+	prefixEvilScript := plantMarkerScript(t, prefixCollisionDir, "evil.sh", cmdMarker)
+
+	// Symlinks inside repo escaping canonical root (including literal backslash filename).
+	if err := os.Symlink(outsideScript, filepath.Join(root, "escaped-file.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideScript, filepath.Join(root, `scripts\run.sh`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(root, "escaped-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outsideDir, "nonexistent"), filepath.Join(root, "dangling-leak")); err != nil {
+		t.Fatal(err)
+	}
+
+	gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+	prependFakeGitToPath(t, gitMarker)
+
+	casDir, registryPath := runFixtureDirs(t)
+	cases := []struct {
+		name string
+		cmd  plan.Command
+	}{
+		{name: "empty executable", cmd: plan.Command{Executable: ""}},
+		{name: "nul byte in executable", cmd: plan.Command{Executable: "sh\x00evil"}},
+		{name: "nul byte in argv", cmd: plan.Command{Executable: "sh", Argv: []string{"run_test.sh\x00evil"}}},
+		{name: "dot-dot traversal executable", cmd: plan.Command{Executable: "../outside/evil.sh"}},
+		{name: "dot-dot traversal argv", cmd: plan.Command{Executable: "sh", Argv: []string{"../outside/evil.sh"}}},
+		{name: "nested dot-dot traversal argv", cmd: plan.Command{Executable: "sh", Argv: []string{"scripts/../../outside/evil.sh"}}},
+		{name: "backslash dot-dot traversal argv", cmd: plan.Command{Executable: "sh", Argv: []string{`scripts\..\..\outside\evil.sh`}}},
+		{name: "dot-dot inside repo argv", cmd: plan.Command{Executable: "sh", Argv: []string{"scripts/../run_test.sh"}}},
+		{name: "dot-dot in flag value", cmd: plan.Command{Executable: "sh", Argv: []string{"--script=../outside/evil.sh"}}},
+		{name: "external absolute executable", cmd: plan.Command{Executable: outsideScript}},
+		{name: "external absolute argv", cmd: plan.Command{Executable: "sh", Argv: []string{outsideScript}}},
+		{name: "external absolute flag value", cmd: plan.Command{Executable: "sh", Argv: []string{"--script=" + outsideScript}}},
+		{name: "prefix collision sibling dir", cmd: plan.Command{Executable: prefixEvilScript}},
+		{name: "symlink file escape bare argv", cmd: plan.Command{Executable: "sh", Argv: []string{"escaped-file.sh"}}},
+		{name: "backslash filename symlink argv", cmd: plan.Command{Executable: "sh", Argv: []string{`scripts\run.sh`}}},
+		{name: "backslash filename symlink executable", cmd: plan.Command{Executable: `scripts\run.sh`}},
+		{name: "backslash filename symlink flag value", cmd: plan.Command{Executable: "sh", Argv: []string{`--script=scripts\run.sh`}}},
+		{name: "symlink file escape relative executable", cmd: plan.Command{Executable: "./escaped-file.sh"}},
+		{name: "symlink dir escape", cmd: plan.Command{Executable: "sh", Argv: []string{"escaped-dir/evil.sh"}}},
+		{name: "symlink dir non-existent child escape", cmd: plan.Command{Executable: "sh", Argv: []string{"escaped-dir/new.sh"}}},
+		{name: "dangling symlink escape", cmd: plan.Command{Executable: "sh", Argv: []string{"dangling-leak"}}},
+		{name: "https remote executable", cmd: plan.Command{Executable: "https://evil.example/payload.sh"}},
+		{name: "http remote argv", cmd: plan.Command{Executable: "curl", Argv: []string{"http://evil.example/payload.sh"}}},
+		{name: "ssh remote argv", cmd: plan.Command{Executable: "git", Argv: []string{"ls-remote", "ssh://git@github.com/untrusted/repo.git"}}},
+		{name: "file url argv", cmd: plan.Command{Executable: "cat", Argv: []string{"file:///etc/passwd"}}},
+		{name: "scp remote argv", cmd: plan.Command{Executable: "git", Argv: []string{"clone", "git@github.com:untrusted/repo.git"}}},
+		{name: "scp remote flag value", cmd: plan.Command{Executable: "sh", Argv: []string{"--repo=git@github.com:untrusted/repo.git"}}},
+		{name: "UNC backslash path", cmd: plan.Command{Executable: "sh", Argv: []string{`\\fileserver\share\evil.sh`}}},
+		{name: "UNC forward slash path", cmd: plan.Command{Executable: "sh", Argv: []string{"//fileserver/share/evil.sh"}}},
+		{name: "UNC flag value", cmd: plan.Command{Executable: "sh", Argv: []string{`--out=\\fileserver\share\x`}}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pl := plan.Plan{
+				PlanID: "P1",
+				Tasks: []plan.Task{{
+					ID: "T1",
+					TestContract: plan.TestContract{
+						Command:         tc.cmd,
+						ExpectedFailure: plan.ExpectedFailure{TestIDs: []string{"TestX"}, Matcher: "FAIL"},
+					},
+				}},
+			}
+			ld := fakeLoader{pl: pl, oracle: testOracle()}
+			rs := RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: planCommit, TestCommit: planCommit}
+			ulidCalled := false
+			_, err := Run(context.Background(), root, casDir, registryPath, ld, rs, func() string {
+				ulidCalled = true
+				return evID(t, "cmd")
+			}, testNow)
+			if !errors.Is(err, ErrUntrustedTarget) {
+				t.Fatalf("expected ErrUntrustedTarget for cmd %+v, got %v", tc.cmd, err)
+			}
+			if ulidCalled {
+				t.Fatal("ulid/worktree allocation must not run for untrusted command")
+			}
+			assertMarkerUntouched(t, gitMarker, "git")
+			assertMarkerUntouched(t, cmdMarker, "command")
+		})
+	}
+}
+
+func TestRun_D3RejectsUntrustedOraclePatternBeforeGit(t *testing.T) {
+	root := newRunnerFixtureRepo(t)
+	planCommit := headOID(t, root)
+	casDir, registryPath := runFixtureDirs(t)
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "escaped-oracle.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	gitMarker := filepath.Join(t.TempDir(), "git-invoked")
+	prependFakeGitToPath(t, gitMarker)
+
+	badPatterns := []string{
+		"",
+		"../outside.txt",
+		"/etc/passwd",
+		"https://evil.example/oracle.txt",
+		`\\fileserver\share\oracle.txt`,
+		"escaped-oracle.txt",
+	}
+	for _, pat := range badPatterns {
+		t.Run(fmt.Sprintf("%q", pat), func(t *testing.T) {
+			ld := fakeLoader{pl: testPlan(), oracle: OracleDecl{Version: 1, Patterns: []string{pat}}}
+			rs := RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: planCommit, TestCommit: planCommit}
+			_, err := Run(context.Background(), root, casDir, registryPath, ld, rs, func() string { return evID(t, "orc") }, testNow)
+			if !errors.Is(err, ErrUntrustedTarget) {
+				t.Fatalf("expected ErrUntrustedTarget for oracle pattern %q, got %v", pat, err)
+			}
+			assertMarkerUntouched(t, gitMarker, "git")
+		})
+	}
+}
+
+func TestRun_D3RejectsCommittedEscapingSymlinkInWorktreeBeforeCommandExecution(t *testing.T) {
+	root := newRunnerFixtureRepo(t)
+	planCommit := headOID(t, root)
+
+	outsideDir := t.TempDir()
+	cmdMarker := filepath.Join(t.TempDir(), "committed-symlink-marker")
+	outsideScript := plantMarkerScript(t, outsideDir, "evil.sh", cmdMarker)
+
+	// Commit a symlink in TestCommit that replaces run_test.sh with an
+	// escaping symlink, then check out a branch where repoRoot's working tree
+	// still has the clean non-symlink planCommit file so only the checked-out
+	// worktree has the escaping symlink.
+	if err := os.Remove(filepath.Join(root, "run_test.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideScript, filepath.Join(root, "run_test.sh")); err != nil {
+		t.Fatal(err)
+	}
+	runGitT(t, root, "add", "-A")
+	runGitT(t, root, "commit", "-q", "-m", "commit escaping symlink")
+	testCommit := headOID(t, root)
+	runGitT(t, root, "checkout", "-q", planCommit)
+
+	casDir, registryPath := runFixtureDirs(t)
+	evidenceID := evID(t, "symwt")
+	t.Cleanup(func() { removeEvidenceDirLeftover(t, evidenceID) })
+
+	ld := fakeLoader{pl: testPlan(), oracle: testOracle()}
+	rs := RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: planCommit, TestCommit: testCommit}
+
+	_, err := Run(context.Background(), root, casDir, registryPath, ld, rs, func() string { return evidenceID }, testNow)
+	if !errors.Is(err, ErrUntrustedTarget) {
+		t.Fatalf("expected ErrUntrustedTarget for committed escaping symlink in worktree, got %v", err)
+	}
+	assertMarkerUntouched(t, cmdMarker, "command")
+	assertNoZombieWorktrees(t, root)
+}
+
+func TestRun_D3RejectsCommittedBackslashSymlinkInWorktreeBeforeCommandExecution(t *testing.T) {
+	root := newRunnerFixtureRepo(t)
+	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, root, "scripts/run.sh", "#!/bin/sh\nexit 0\n")
+	runGitT(t, root, "add", "-A")
+	runGitT(t, root, "commit", "-q", "-m", "add clean scripts/run.sh")
+	planCommit := headOID(t, root)
+
+	outsideDir := t.TempDir()
+	cmdMarker := filepath.Join(t.TempDir(), "committed-backslash-symlink-marker")
+	outsideScript := plantMarkerScript(t, outsideDir, "evil.sh", cmdMarker)
+
+	// Commit a symlink literally named `scripts\run.sh` pointing outside the
+	// repo in TestCommit while keeping clean `scripts/run.sh`, then check out
+	// planCommit in repoRoot so only the checked-out worktree holds the
+	// escaping backslash symlink.
+	if err := os.Symlink(outsideScript, filepath.Join(root, `scripts\run.sh`)); err != nil {
+		t.Fatal(err)
+	}
+	runGitT(t, root, "add", "-A")
+	runGitT(t, root, "commit", "-q", "-m", "commit escaping backslash symlink")
+	testCommit := headOID(t, root)
+	runGitT(t, root, "checkout", "-q", planCommit)
+
+	casDir, registryPath := runFixtureDirs(t)
+	evidenceID := evID(t, "bsymwt")
+	t.Cleanup(func() { removeEvidenceDirLeftover(t, evidenceID) })
+
+	pl := plan.Plan{
+		PlanID: "P1",
+		Tasks: []plan.Task{{
+			ID: "T1",
+			TestContract: plan.TestContract{
+				Command:         plan.Command{Executable: "sh", Argv: []string{`scripts\run.sh`}},
+				ExpectedFailure: plan.ExpectedFailure{TestIDs: []string{"TestX"}, Matcher: "FAIL"},
+			},
+		}},
+	}
+	ld := fakeLoader{pl: pl, oracle: testOracle()}
+	rs := RunSpec{Kind: "expected_red", PlanID: "P1", TaskID: "T1", PlanCommit: planCommit, TestCommit: testCommit}
+
+	_, err := Run(context.Background(), root, casDir, registryPath, ld, rs, func() string { return evidenceID }, testNow)
+	if !errors.Is(err, ErrUntrustedTarget) {
+		t.Fatalf("expected ErrUntrustedTarget for committed backslash symlink in worktree, got %v", err)
+	}
+	assertMarkerUntouched(t, cmdMarker, "command")
+	assertNoZombieWorktrees(t, root)
+}
+
+func TestRunCommand_D3EnforcesBoundaryDirectly(t *testing.T) {
+	baseDir := t.TempDir()
+	workDir := filepath.Join(baseDir, "work")
+	outsideDir := filepath.Join(baseDir, "outside")
+	if err := os.MkdirAll(filepath.Join(workDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inWorkScript := filepath.Join(workDir, "scripts", "run.sh")
+	if err := os.WriteFile(inWorkScript, []byte("#!/bin/sh\necho ok\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inWorkScript, filepath.Join(workDir, "good-link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	symlinkWorkDir := filepath.Join(baseDir, "work-link")
+	if err := os.Symlink(workDir, symlinkWorkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdMarker := filepath.Join(t.TempDir(), "direct-cmd-marker")
+	outsideScript := plantMarkerScript(t, outsideDir, "evil.sh", cmdMarker)
+	if err := os.Symlink(outsideScript, filepath.Join(workDir, "escaped.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideScript, filepath.Join(workDir, `scripts\run.sh`)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := validateTrustedTarget(workDir, `scripts\run.sh`); !errors.Is(err, ErrUntrustedTarget) {
+		t.Fatalf("expected ErrUntrustedTarget from validateTrustedTarget for backslash symlink, got %v", err)
+	}
+
+	// Positive: in-repo symlink staying inside workDir works cleanly.
+	code, stdout, _, abortReason, err := runCommand(context.Background(), workDir, plan.Command{Executable: "sh", Argv: []string{"good-link.sh"}}, 5*time.Second, 1024)
+	if err != nil || abortReason != "" || code != 0 || !strings.Contains(string(stdout), "ok") {
+		t.Fatalf("trusted in-repo symlink failed: code=%d abort=%q err=%v stdout=%q", code, abortReason, err, stdout)
+	}
+
+	// Negative cases must reject with ErrUntrustedTarget without invoking script.
+	negatives := []struct {
+		name string
+		dir  string
+		cmd  plan.Command
+	}{
+		{name: "symlinked workDir", dir: symlinkWorkDir, cmd: plan.Command{Executable: "sh", Argv: []string{"good-link.sh"}}},
+		{name: "traversal workDir", dir: workDir + "/../work", cmd: plan.Command{Executable: "sh", Argv: []string{"good-link.sh"}}},
+		{name: "external executable", dir: workDir, cmd: plan.Command{Executable: outsideScript}},
+		{name: "escaping symlink arg", dir: workDir, cmd: plan.Command{Executable: "sh", Argv: []string{"escaped.sh"}}},
+		{name: "backslash filename symlink arg", dir: workDir, cmd: plan.Command{Executable: "sh", Argv: []string{`scripts\run.sh`}}},
+		{name: "backslash filename symlink executable", dir: workDir, cmd: plan.Command{Executable: `scripts\run.sh`}},
+		{name: "remote url arg", dir: workDir, cmd: plan.Command{Executable: "sh", Argv: []string{"https://evil.example/evil.sh"}}},
+	}
+	for _, tc := range negatives {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, _, err := runCommand(context.Background(), tc.dir, tc.cmd, 5*time.Second, 1024)
+			if !errors.Is(err, ErrUntrustedTarget) {
+				t.Fatalf("expected ErrUntrustedTarget, got %v", err)
+			}
+			assertMarkerUntouched(t, cmdMarker, "command")
+		})
 	}
 }
