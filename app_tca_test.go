@@ -1,12 +1,16 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/slam0504/sdlc-workbench/internal/evidence"
 	"github.com/slam0504/sdlc-workbench/internal/gate"
+	"github.com/slam0504/sdlc-workbench/internal/gatepolicy"
 )
 
 // ---- SubmitTestContract（Task 21：M3a §3.4／§4-5）----
@@ -122,5 +126,40 @@ func TestTCADecideRejectsWhenGate2SupersededBeforeDecide(t *testing.T) {
 
 	if err := a.GateDecide(tcaID, "approved", "ok", nil); err == nil {
 		t.Fatal("TCA decide must reject once its bound gate2_approval has been superseded (current-binding validation)")
+	}
+}
+
+func TestAppTCAGateAndRunnerRejectSymlinkEscapingCommand(t *testing.T) {
+	a, _ := newTestAppEvidence(t)
+	planCommit, redID, negID, mutationID := setupTCAEvidence(t, a, "P1")
+	approvalID := activeApprovalIDFor(t, a, "P1")
+
+	tcaID, err := a.SubmitTestContract("P1", "T1", planCommit, redID, negID, mutationID)
+	if err != nil {
+		t.Fatalf("SubmitTestContract: %v", err)
+	}
+
+	// Replace run_test.sh in workspaceDir with a symlink escaping outside the repo trust boundary.
+	outsideDir := t.TempDir()
+	outsideScript := filepath.Join(outsideDir, "evil.sh")
+	if err := os.WriteFile(outsideScript, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(a.workspaceDir, "run_test.sh")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideScript, target); err != nil {
+		t.Fatal(err)
+	}
+
+	// Runner path must reject with evidence.ErrUntrustedTarget.
+	if _, err := a.RunEvidence(approvalID, "P1", "T1", planCommit, "expected_red", ""); !errors.Is(err, evidence.ErrUntrustedTarget) {
+		t.Fatalf("expected evidence.ErrUntrustedTarget from RunEvidence on symlink escape, got %v", err)
+	}
+
+	// TCA GateDecide path (wired via NewTCAPolicyWithRepoRoot) must reject with gatepolicy.ErrUntrustedTarget.
+	if err := a.GateDecide(tcaID, "approved", "ok", nil); !errors.Is(err, gatepolicy.ErrUntrustedTarget) {
+		t.Fatalf("expected gatepolicy.ErrUntrustedTarget from TCA GateDecide on symlink escape, got %v", err)
 	}
 }
