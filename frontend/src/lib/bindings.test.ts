@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   EnsureTaskRunPullRequest: vi.fn(async () => ({ owner: 'o', repo: 'r', pr_number: 1, head_oid: 'h', base_oid: 'b', state: 'open' })),
   GetGate3Preview: vi.fn(async () => ({ task_run_id: 'TR-1', pr_number: 1, ready: true })),
   SubmitGate3: vi.fn(async () => 'G3-1'),
+  VerifyAuditLog: vi.fn(async () => ({ valid: true, total_lines: 0 })),
 }))
 vi.mock('../../wailsjs/go/main/App', () => h)
 
@@ -255,5 +256,8 @@ describe('production bindings adapter', () => {
     const g3Input = { task_run_id: 'TR-1', pr_number: 42, owner: 'octo', repo: 'demo' }
     await b.SubmitGate3(g3Input)
     expect(h.SubmitGate3).toHaveBeenCalledWith(g3Input)
+
+    await b.VerifyAuditLog()
+    expect(h.VerifyAuditLog).toHaveBeenCalledWith()
   })
 })

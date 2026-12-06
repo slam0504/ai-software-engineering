@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/slam0504/sdlc-workbench/internal/appcore"
+	"github.com/slam0504/sdlc-workbench/internal/audit"
 	"github.com/slam0504/sdlc-workbench/internal/claude"
 	"github.com/slam0504/sdlc-workbench/internal/codex"
 	"github.com/slam0504/sdlc-workbench/internal/contract"
@@ -483,15 +484,24 @@ func (a *App) openStateWriters(lease *stateLease) bool {
 	// 開啟失敗**阻擋 startup**（owner 2026-08-18）：lease 已經在手、已經進入
 	// writer initialization，此時寫不出稽核就不是「這次不記錄」而是後續每一步都
 	// 失去可稽核性。這裡是 unavailable → ready 的唯一轉換點。
-	f, ferr := os.OpenFile(filepath.Join(a.stateDir, "audit.jsonl"),
+	auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+	f, ferr := os.OpenFile(auditPath,
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if ferr != nil {
 		a.noteStartupBlocker("拒絕開啟 session 狀態：稽核寫入器開啟失敗（" +
-			filepath.Join(a.stateDir, "audit.jsonl") + "）：" + ferr.Error())
+			auditPath + "）：" + ferr.Error())
+		return false
+	}
+	cw, _, cerr := audit.ResumeChainFromFile(auditPath)
+	if cerr != nil {
+		_ = f.Close()
+		a.noteStartupBlocker("拒絕開啟 session 狀態：稽核雜湊鏈驗證失敗（" +
+			auditPath + "）：" + cerr.Error())
 		return false
 	}
 	a.auditMu.Lock()
 	a.auditF = f
+	a.auditChain = cw
 	a.auditState = auditReady
 	a.auditMu.Unlock()
 	if r, rerr := claude.OpenRegistry(filepath.Join(a.stateDir, "sessions.json")); rerr == nil {

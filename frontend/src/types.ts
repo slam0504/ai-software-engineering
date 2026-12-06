@@ -297,6 +297,16 @@ export interface Gate3SubmitInput {
   owner?: string
   repo?: string
 }
+export interface AuditVerifyResult {
+  valid: boolean
+  total_lines: number
+  legacy_lines: number
+  chained_lines: number
+  first_chained_line: number
+  last_seq: number
+  last_hash: string
+  error?: string
+}
 export interface TaskRunBindings {
   StartTaskRunSession(spec: TaskRunCreateSpec): Promise<TaskRunStartResult>
   ResumeTaskRunSession(wsid: string, prompt: string, recordCase: string): Promise<TaskRunStartResult>
@@ -308,4 +318,5 @@ export interface TaskRunBindings {
   EnsureTaskRunPullRequest(input: Gate3PRInput): Promise<Gate3PRResult>
   GetGate3Preview(taskRunID: string, prNumber: number, owner: string, repo: string): Promise<Gate3Preview>
   SubmitGate3(input: Gate3SubmitInput): Promise<string>
+  VerifyAuditLog(): Promise<AuditVerifyResult>
 }

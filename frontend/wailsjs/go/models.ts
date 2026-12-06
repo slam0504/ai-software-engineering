@@ -299,7 +299,33 @@ export namespace gate {
 }
 
 export namespace main {
-	
+
+	export class AuditVerifyResultDTO {
+	    valid: boolean;
+	    total_lines: number;
+	    legacy_lines: number;
+	    chained_lines: number;
+	    first_chained_line: number;
+	    last_seq: number;
+	    last_hash: string;
+	    error?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditVerifyResultDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.valid = source["valid"];
+	        this.total_lines = source["total_lines"];
+	        this.legacy_lines = source["legacy_lines"];
+	        this.chained_lines = source["chained_lines"];
+	        this.first_chained_line = source["first_chained_line"];
+	        this.last_seq = source["last_seq"];
+	        this.last_hash = source["last_hash"];
+	        this.error = source["error"];
+	    }
+	}
 	export class CommitInfo {
 	    oid: string;
 	    subject: string;

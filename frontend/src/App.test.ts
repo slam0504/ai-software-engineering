@@ -42,6 +42,7 @@ const wailsAppMocks = vi.hoisted(() => ({
   ListTaskRuns: vi.fn(async () => []), GetTaskRun: vi.fn(), DetectTaskRunStale: vi.fn(async () => []),
   RunImplementationEvidence: vi.fn(), ListImplementationEvidence: vi.fn(async () => []),
   EnsureTaskRunPullRequest: vi.fn(), GetGate3Preview: vi.fn(), SubmitGate3: vi.fn(),
+  VerifyAuditLog: vi.fn(),
 }))
 vi.mock('../wailsjs/go/main/App', () => wailsAppMocks)
 // A2-1：改成 hoisted 物件（原本直接 inline `{ EventsOn: vi.fn() }`）以便測試

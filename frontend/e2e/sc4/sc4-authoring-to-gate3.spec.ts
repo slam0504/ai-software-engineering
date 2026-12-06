@@ -553,6 +553,15 @@ test('SC4: continuous authoring-to-Gate-3 in-app walkthrough with permission_sch
             });
             return approvalId;
           },
+          VerifyAuditLog: async () => ({
+            valid: true,
+            total_lines: 0,
+            legacy_lines: 0,
+            chained_lines: 0,
+            first_chained_line: 0,
+            last_seq: 0,
+            last_hash: '',
+          }),
         },
       },
     };

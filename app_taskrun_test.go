@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/slam0504/sdlc-workbench/internal/appcore"
+	"github.com/slam0504/sdlc-workbench/internal/audit"
 	"github.com/slam0504/sdlc-workbench/internal/claude"
 	"github.com/slam0504/sdlc-workbench/internal/contract"
 	"github.com/slam0504/sdlc-workbench/internal/forge"
@@ -1170,4 +1172,366 @@ func TestTaskRunStartupRepairedLatchNotSetOnError(t *testing.T) {
 	if len(rep.AbortedCreated) != 1 || rep.AbortedCreated[0] != createdSnap.TaskRunID {
 		t.Fatalf("expected retry of StartupRepair to abort Row 1 %s, got %+v", createdSnap.TaskRunID, rep)
 	}
+}
+
+// ---- D2a VerifyAuditLog & Fail-Closed & Rollback Chain Integrity ----
+
+func TestVerifyAuditLog_D2a(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+
+	// Legacy prefix lines + chained lines -> valid verification via ResumeChainFromFile.
+	auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+	legacyContent := `{"ts":"2026-09-01T00:00:00Z","kind":"legacy_event_1","data":{"x":1}}` + "\n" +
+		`{"ts":"2026-09-01T00:00:01Z","kind":"legacy_event_2","data":{"x":2}}` + "\n"
+	if err := os.WriteFile(auditPath, []byte(legacyContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enableAudit(t, a)
+	a.auditMu.Lock()
+	a.auditChain = nil
+	a.auditMu.Unlock()
+
+	a.audit("chained_event_1", map[string]any{"ok": true})
+	a.audit("chained_event_2", map[string]any{"n": 2})
+
+	res, err := a.VerifyAuditLog()
+	if err != nil {
+		t.Fatalf("VerifyAuditLog(valid): %v", err)
+	}
+	if !res.Valid || res.TotalLines != 4 || res.LegacyLines != 2 || res.ChainedLines != 2 ||
+		res.FirstChainedLine != 3 || res.LastSeq != 2 || res.LastHash == "" {
+		t.Fatalf("unexpected AuditVerifyResultDTO: %+v", res)
+	}
+
+	// Tamper with a chained line -> VerifyAuditLog MUST fail closed.
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(raw), `"chained_event_1"`, `"tampered_event"`, 1)
+	if tampered == string(raw) {
+		t.Fatal("failed to tamper audit line")
+	}
+	if err := os.WriteFile(auditPath, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badRes, err := a.VerifyAuditLog()
+	if err == nil || badRes.Valid || badRes.Error == "" {
+		t.Fatalf("VerifyAuditLog must fail on tampered line, got res=%+v err=%v", badRes, err)
+	}
+}
+
+func TestAuditFailClosedOnCorruptChain_D2a(t *testing.T) {
+	a, _ := newTestAppTaskRun(t)
+	auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+
+	// Seed a valid chained log, then tamper by appending an un-chained line.
+	enableAudit(t, a)
+	a.audit("initial_event", map[string]any{"n": 1})
+	a.auditMu.Lock()
+	a.auditChain = nil
+	a.auditMu.Unlock()
+
+	f, err := os.OpenFile(auditPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"ts":"2026-09-01T00:00:02Z","kind":"injected_unchained","data":{}}` + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	beforeBytes, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Subsequent App.audit and auditWriter.Write MUST fail closed without appending
+	// un-chained lines or resetting chain_seq=1.
+	a.audit("must_not_append", map[string]any{"n": 2})
+	if n, werr := a.auditWriterFor().Write([]byte(`{"kind":"must_not_write"}` + "\n")); werr == nil || n != 0 {
+		t.Fatalf("auditWriter.Write must fail closed on corrupt chain, got n=%d err=%v", n, werr)
+	}
+
+	afterBytes, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != string(beforeBytes) {
+		t.Fatalf("App.audit/auditWriter must not append to corrupt audit log:\nbefore:\n%s\nafter:\n%s", beforeBytes, afterBytes)
+	}
+	if !strings.Contains(a.startupErrText(), "不變量破壞") {
+		t.Fatalf("expected invariant-broken notice in startupErrText, got %q", a.startupErrText())
+	}
+}
+
+func TestReadyAckRollbackPreservesAuditChainAndVerifyFile_D2a(t *testing.T) {
+	runCase := func(t *testing.T, name string, injectFailure func(a *App)) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			a, _ := newTestApp(t)
+			enableAudit(t, a)
+			a.publishWorkspace(a.workspaceDir, "env")
+			a.startupData.publishReady()
+
+			a.audit("startup", map[string]any{"marker": name})
+			a.auditMu.Lock()
+			seqBefore, hashBefore := a.auditChain.State()
+			a.auditMu.Unlock()
+			if seqBefore != 1 || hashBefore == "" {
+				t.Fatalf("precondition failed: expected seq=1 and non-empty hash, got seq=%d hash=%q", seqBefore, hashBefore)
+			}
+
+			auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+			priorRaw, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			injectFailure(a)
+			if err := a.ReadyAck(); err == nil {
+				t.Fatal("expected ReadyAck to fail under injected failure")
+			}
+
+			afterFailRaw, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(afterFailRaw) != string(priorRaw) {
+				t.Fatalf("audit.jsonl not rolled back cleanly:\ngot:  %q\nwant: %q", afterFailRaw, priorRaw)
+			}
+
+			a.auditMu.Lock()
+			seqAfterFail, hashAfterFail := a.auditChain.State()
+			a.auditMu.Unlock()
+			if seqAfterFail != seqBefore || hashAfterFail != hashBefore {
+				t.Fatalf("auditChain state advanced across rollback: got (%d, %q), want (%d, %q)",
+					seqAfterFail, hashAfterFail, seqBefore, hashBefore)
+			}
+
+			a.hookAuditErrSync = nil
+			a.hookAuditErrWrite = nil
+			if err := a.ReadyAck(); err != nil {
+				t.Fatalf("ReadyAck retry after rollback failed: %v", err)
+			}
+
+			res, err := audit.VerifyFile(auditPath)
+			if err != nil {
+				t.Fatalf("audit.VerifyFile failed after rollback+retry: %v", err)
+			}
+			if !res.Valid || res.TotalLines != 2 || res.ChainedLines != 2 || res.LastSeq != 2 {
+				t.Fatalf("unexpected VerifyFile result after rollback+retry: %+v", res)
+			}
+			dto, err := a.VerifyAuditLog()
+			if err != nil || !dto.Valid || dto.TotalLines != 2 || dto.ChainedLines != 2 || dto.LastSeq != 2 {
+				t.Fatalf("VerifyAuditLog failed after rollback+retry: dto=%+v err=%v", dto, err)
+			}
+		})
+	}
+
+	runCase(t, "sync_failure", func(a *App) {
+		a.hookAuditErrSync = func(_ *os.File) error {
+			return errors.New("injected sync failure")
+		}
+	})
+	runCase(t, "partial_write_failure", func(a *App) {
+		a.hookAuditErrWrite = func(f *os.File, p []byte) error {
+			if len(p) <= 7 {
+				return errors.New("unexpectedly short payload")
+			}
+			if _, err := f.Write(p[:7]); err != nil {
+				return err
+			}
+			return errors.New("injected partial write failure")
+		}
+	})
+}
+
+func TestAuditOpenStateWritersFailsClosedOnCorruptChain_D2a(t *testing.T) {
+	a := auditLifecycleApp(t)
+	auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+	corrupt := `{"ts":"2026-09-01T00:00:00Z","kind":"startup","data":{},"chain_v":1,"chain_seq":1,"prev_hash":"sha256:genesis","entry_hash":"sha256:` + strings.Repeat("0", 64) + `"}` + "\n"
+	if err := os.WriteFile(auditPath, []byte(corrupt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lease := acquireLease(t, a)
+	if a.openStateWriters(lease) {
+		t.Fatal("openStateWriters must fail closed when audit.jsonl chain is corrupt")
+	}
+	if a.auditState != auditUnavailable || a.auditF != nil || a.auditChain != nil {
+		t.Fatalf("failed openStateWriters must leave audit writer unavailable, got state=%d f=%v chain=%v",
+			a.auditState, a.auditF != nil, a.auditChain != nil)
+	}
+	if a.registry != nil || a.eventSink != nil || a.manager != nil {
+		t.Fatalf("failed openStateWriters must not open downstream writers")
+	}
+	if !strings.Contains(a.startupErrText(), "稽核雜湊鏈驗證失敗") {
+		t.Fatalf("expected startup blocker message for corrupt chain, got %q", a.startupErrText())
+	}
+}
+
+func TestAuditOpenStateWritersFailsClosedOnMissingTrailingNewline_D2a(t *testing.T) {
+	chainedLine, err := audit.FormatChainedLine(0, "", []byte(`{"ts":"2026-09-01T00:00:00Z","kind":"startup","data":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		content []byte
+	}{
+		{
+			name:    "legacy_without_trailing_newline",
+			content: []byte(`{"ts":"2026-09-01T00:00:00Z","kind":"legacy_boot","data":{}}`),
+		},
+		{
+			name:    "chained_without_trailing_newline",
+			content: chainedLine.RawLine,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := auditLifecycleApp(t)
+			auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+			if err := os.WriteFile(auditPath, tc.content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lease := acquireLease(t, a)
+			if a.openStateWriters(lease) {
+				t.Fatal("openStateWriters must fail closed when audit.jsonl is missing trailing newline")
+			}
+			if a.auditState != auditUnavailable || a.auditF != nil || a.auditChain != nil {
+				t.Fatalf("failed openStateWriters must leave audit writer unavailable, got state=%d f=%v chain=%v",
+					a.auditState, a.auditF != nil, a.auditChain != nil)
+			}
+			if a.registry != nil || a.eventSink != nil || a.manager != nil {
+				t.Fatalf("failed openStateWriters must not open downstream writers")
+			}
+			if !strings.Contains(a.startupErrText(), "稽核雜湊鏈驗證失敗") {
+				t.Fatalf("expected startup blocker message, got %q", a.startupErrText())
+			}
+		})
+	}
+}
+
+func TestAuditWriterDoesNotFallbackOnPartialWriteIOError_D2a(t *testing.T) {
+	runPartialCase := func(t *testing.T, name string, returnErr error, wantErrIs error) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			a, _ := newTestApp(t)
+			enableAudit(t, a)
+			a.audit("startup", map[string]any{"marker": name})
+
+			a.auditMu.Lock()
+			seqBefore, hashBefore := a.auditChain.State()
+			a.auditMu.Unlock()
+
+			auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+			priorRaw, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// First write leaves partial bytes on disk and fails; second write would succeed
+			// if auditWriter wrongly fell back to cli-stream.
+			writeCalls := 0
+			a.hookAuditWriterWrite = func(f *os.File, p []byte) (int, error) {
+				writeCalls++
+				if writeCalls == 1 {
+					if len(p) <= 7 {
+						t.Fatalf("payload unexpectedly short: %d", len(p))
+					}
+					n, werr := f.Write(p[:7])
+					if werr != nil {
+						return n, werr
+					}
+					return n, returnErr
+				}
+				return f.Write(p)
+			}
+
+			input := []byte(`{"ts":"2026-12-06T00:00:00Z","kind":"broker_event","data":{"id":"req-1"}}` + "\n")
+			n, werr := a.auditWriterFor().Write(input)
+			if werr == nil || n != 0 {
+				t.Fatalf("auditWriter.Write must return (0, err) on partial write, got (%d, %v)", n, werr)
+			}
+			if wantErrIs != nil && !errors.Is(werr, wantErrIs) {
+				t.Fatalf("expected errors.Is(%v), got %v", wantErrIs, werr)
+			}
+			if writeCalls != 1 {
+				t.Fatalf("auditWriter.Write must not retry via cli-stream fallback after I/O error, got %d write calls", writeCalls)
+			}
+
+			a.auditMu.Lock()
+			seqAfter, hashAfter := a.auditChain.State()
+			a.auditMu.Unlock()
+			if seqAfter != seqBefore || hashAfter != hashBefore {
+				t.Fatalf("auditChain state must not advance on write error: got (%d, %q), want (%d, %q)",
+					seqAfter, hashAfter, seqBefore, hashBefore)
+			}
+			if !strings.Contains(a.startupErrText(), "不變量破壞") {
+				t.Fatalf("expected invariant-broken notice in startupErrText, got %q", a.startupErrText())
+			}
+
+			afterRaw, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(afterRaw), "cli-stream") {
+				t.Fatalf("audit.jsonl must not contain cli-stream fallback entry after I/O error:\n%s", afterRaw)
+			}
+			if string(afterRaw) != string(priorRaw) {
+				t.Fatalf("partial write must be rolled back cleanly:\ngot:  %q\nwant: %q", afterRaw, priorRaw)
+			}
+			res, err := audit.VerifyFile(auditPath)
+			if err != nil || !res.Valid || res.TotalLines != 1 || res.LastSeq != 1 {
+				t.Fatalf("audit.VerifyFile failed after partial-write rollback: res=%+v err=%v", res, err)
+			}
+		})
+	}
+
+	injectedErr := errors.New("injected partial write error")
+	runPartialCase(t, "partial_write_with_error", injectedErr, injectedErr)
+	runPartialCase(t, "short_write_without_error", nil, io.ErrShortWrite)
+
+	// Non-object / invalid-JSON / reserved-field inputs still wrap as cli-stream when I/O succeeds.
+	t.Run("invalid_or_reserved_inputs_use_cli_stream_wrapper", func(t *testing.T) {
+		a, _ := newTestApp(t)
+		enableAudit(t, a)
+		auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+
+		payload := strings.Join([]string{
+			`plain stderr line`,
+			`[1,2,3]`,
+			`{"kind":"reserved","chain_seq":99}`,
+			`{"ts":"2026-12-06T00:00:01Z","kind":"direct_json","data":{"ok":true}}`,
+		}, "\n") + "\n"
+		n, err := a.auditWriterFor().Write([]byte(payload))
+		if err != nil || n != len(payload) {
+			t.Fatalf("auditWriter.Write failed: n=%d err=%v", n, err)
+		}
+
+		res, err := audit.VerifyFile(auditPath)
+		if err != nil || !res.Valid || res.TotalLines != 4 || res.ChainedLines != 4 || res.LastSeq != 4 {
+			t.Fatalf("VerifyFile after mixed auditWriter inputs failed: res=%+v err=%v", res, err)
+		}
+		raw, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 4 {
+			t.Fatalf("expected 4 lines, got %d", len(lines))
+		}
+		for i := 0; i < 3; i++ {
+			if !strings.Contains(lines[i], `"kind":"cli-stream"`) {
+				t.Fatalf("line %d expected cli-stream fallback, got: %s", i+1, lines[i])
+			}
+		}
+		if !strings.Contains(lines[3], `"kind":"direct_json"`) {
+			t.Fatalf("line 4 expected direct_json passthrough, got: %s", lines[3])
+		}
+	})
 }

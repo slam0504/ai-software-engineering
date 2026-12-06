@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/slam0504/sdlc-workbench/internal/appcore"
 	"github.com/slam0504/sdlc-workbench/internal/assist"
+	"github.com/slam0504/sdlc-workbench/internal/audit"
 	"github.com/slam0504/sdlc-workbench/internal/claude"
 	"github.com/slam0504/sdlc-workbench/internal/codex"
 	"github.com/slam0504/sdlc-workbench/internal/contract"
@@ -208,8 +209,9 @@ type App struct {
 	hookCreateWaitingForToken func()
 	hookCreateAcquiredToken   func()
 
-	auditMu sync.Mutex
-	auditF  *os.File
+	auditMu    sync.Mutex
+	auditF     *os.File
+	auditChain *audit.ChainWriter
 	// auditState：稽核寫入器的生命週期（owner 2026-08-18）。不要只靠
 	// `auditF != nil` 猜狀態——那個判斷把「還沒取得 lease，本來就不該寫」與
 	// 「已經 ready 卻寫不出去」壓成同一件事，而後者是不變量破壞。
@@ -233,6 +235,9 @@ type App struct {
 	// 時確定性地模擬「部分寫入失敗」與「Sync 失敗」後的截斷回滾路徑。production 恆為 nil。
 	hookAuditErrWrite func(f *os.File, p []byte) error
 	hookAuditErrSync  func(f *os.File) error
+	// hookAuditWriterWrite：測試注入，僅供 auditWriter 在持有 auditMu 時模擬底層
+	// 寫入錯誤或部分寫入（回傳寫入位元組數與 error）。production 恆為 nil。
+	hookAuditWriterWrite func(f *os.File, p []byte) (int, error)
 
 	// readyAckMu／readyAckRecorded：B3b-ready 的 exactly-once 寫入閘（review668）。
 	// 鎖序：readyAckMu → auditMu。只有在單筆 frontend_ready 成功寫入＋sync 之後
@@ -948,6 +953,7 @@ func (a *App) closeAuditWriter() {
 		fmt.Fprintln(os.Stderr, "sdlc-workbench: 關閉稽核寫入器失敗："+err.Error())
 	}
 	a.auditF = nil
+	a.auditChain = nil
 	a.auditState = auditUnavailable
 }
 
@@ -974,6 +980,18 @@ func (a *App) noteAuditInvariantBrokenLocked(kind string) {
 	a.appendStartup(msg, true)
 }
 
+func (a *App) ensureAuditChainLocked() error {
+	if a.auditChain != nil {
+		return nil
+	}
+	cw, _, err := audit.ResumeChainFromFile(a.auditF.Name())
+	if err != nil {
+		return err
+	}
+	a.auditChain = cw
+	return nil
+}
+
 func (a *App) audit(kind string, v any) {
 	if h := a.hookAudit; h != nil {
 		h(kind) // 測試注入：在**呼叫端的 goroutine 上**同步執行，用來證明某筆稽核是同步寫的
@@ -990,15 +1008,85 @@ func (a *App) audit(kind string, v any) {
 		}
 		return
 	}
-	rec, _ := json.Marshal(map[string]any{"ts": time.Now().UTC().Format(time.RFC3339Nano),
-		"kind": kind, "data": v})
-	fmt.Fprintf(a.auditF, "%s\n", rec)
+	if err := a.ensureAuditChainLocked(); err != nil {
+		a.noteAuditInvariantBrokenLocked(kind)
+		return
+	}
+	if _, err := a.auditChain.AppendEventAt(a.auditF, time.Now().UTC(), kind, v); err != nil {
+		a.noteAuditInvariantBrokenLocked(kind)
+		return
+	}
+}
+
+func writeAuditLineTx(f *os.File, line []byte, writeFn func(*os.File, []byte) error, syncFn func(*os.File) error) (int, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("audit stat: %w", err)
+	}
+	origSize := info.Size()
+
+	if writeFn != nil {
+		err = writeFn(f, line)
+	} else {
+		var n int
+		n, err = f.Write(line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+	}
+	if err == nil && syncFn != nil {
+		err = syncFn(f)
+	}
+	if err != nil {
+		var rollbackErrs []error
+		if terr := f.Truncate(origSize); terr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit truncate rollback: %w", terr))
+		}
+		if _, serr := f.Seek(origSize, io.SeekStart); serr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit seek rollback: %w", serr))
+		}
+		if len(rollbackErrs) > 0 {
+			return 0, errors.Join(append([]error{err}, rollbackErrs...)...)
+		}
+		return 0, err
+	}
+	return len(line), nil
+}
+
+// auditSyncTxWriter：將 auditChain 產生的單筆 framed JSONL 行以「Stat → Write →
+// Sync → 失敗時 Truncate+Seek 回滾」寫入 a.auditF。只有在 Write 與 Sync 皆成功並
+// 回傳 len(line) 時，ChainWriter.AppendJSON 才會推進 seq 與 lastHash；任何失敗都會
+// 回滾檔案並保持 chain state 不變（D2a × B3b-ready 回歸防護）。
+type auditSyncTxWriter struct{ a *App }
+
+func (w auditSyncTxWriter) Write(line []byte) (int, error) {
+	syncFn := w.a.hookAuditErrSync
+	if syncFn == nil {
+		syncFn = func(f *os.File) error { return f.Sync() }
+	}
+	return writeAuditLineTx(w.a.auditF, line, w.a.hookAuditErrWrite, syncFn)
+}
+
+type auditWriterTx struct{ a *App }
+
+func (w auditWriterTx) Write(line []byte) (int, error) {
+	var writeFn func(*os.File, []byte) error
+	if h := w.a.hookAuditWriterWrite; h != nil {
+		writeFn = func(f *os.File, p []byte) error {
+			n, err := h(f, p)
+			if err == nil && n != len(p) {
+				return io.ErrShortWrite
+			}
+			return err
+		}
+	}
+	return writeAuditLineTx(w.a.auditF, line, writeFn, nil)
 }
 
 // auditErr：回傳錯誤的稽核寫入入口（供 B3b-ready 的 frontend_ready 使用）。
 // 與 audit() 共用 auditMu／auditState 契約，但寫入／sync 失敗或 writer 不可用時
-// 明確回傳 error（不靜默丟棄），並在寫入或 Sync 失敗時將檔案截斷並 seek 回原長度，
-// 確保失敗不留下多餘或破損行，呼叫端據此決定是否推進 exactly-once 狀態。
+// 明確回傳 error（不靜默丟棄），並在寫入或 Sync 失敗時將檔案截斷並 seek 回原長度且
+// 不推進 auditChain 狀態，確保失敗不留下多餘或破損行，呼叫端據此決定是否推進 exactly-once 狀態。
 func (a *App) auditErr(kind string, v any) error {
 	if h := a.hookAudit; h != nil {
 		h(kind)
@@ -1011,51 +1099,11 @@ func (a *App) auditErr(kind string, v any) error {
 		}
 		return errors.New("audit writer unavailable")
 	}
-	rec, err := json.Marshal(map[string]any{
-		"ts":   time.Now().UTC().Format(time.RFC3339Nano),
-		"kind": kind,
-		"data": v,
-	})
-	if err != nil {
+	if err := a.ensureAuditChainLocked(); err != nil {
 		return err
 	}
-	line := append(rec, '\n')
-	info, err := a.auditF.Stat()
-	if err != nil {
-		return fmt.Errorf("audit stat: %w", err)
-	}
-	origSize := info.Size()
-
-	if h := a.hookAuditErrWrite; h != nil {
-		err = h(a.auditF, line)
-	} else {
-		var n int
-		n, err = a.auditF.Write(line)
-		if err == nil && n != len(line) {
-			err = io.ErrShortWrite
-		}
-	}
-	if err == nil {
-		if h := a.hookAuditErrSync; h != nil {
-			err = h(a.auditF)
-		} else {
-			err = a.auditF.Sync()
-		}
-	}
-	if err != nil {
-		var rollbackErrs []error
-		if terr := a.auditF.Truncate(origSize); terr != nil {
-			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit truncate rollback: %w", terr))
-		}
-		if _, serr := a.auditF.Seek(origSize, io.SeekStart); serr != nil {
-			rollbackErrs = append(rollbackErrs, fmt.Errorf("audit seek rollback: %w", serr))
-		}
-		if len(rollbackErrs) > 0 {
-			return errors.Join(append([]error{err}, rollbackErrs...)...)
-		}
-		return err
-	}
-	return nil
+	_, err := a.auditChain.AppendEventAt(auditSyncTxWriter{a: a}, time.Now().UTC(), kind, v)
+	return err
 }
 
 type auditWriter struct{ a *App }
@@ -1070,7 +1118,32 @@ func (w auditWriter) Write(p []byte) (int, error) {
 		}
 		return len(p), nil
 	}
-	return w.a.auditF.Write(p)
+	if err := w.a.ensureAuditChainLocked(); err != nil {
+		w.a.noteAuditInvariantBrokenLocked("cli-stream")
+		return 0, err
+	}
+	tx := auditWriterTx{a: w.a}
+	for _, rawLine := range bytes.Split(p, []byte("\n")) {
+		trimmed := bytes.TrimSpace(rawLine)
+		if len(trimmed) == 0 {
+			continue
+		}
+		// 僅在輸入本身非合法且無保留欄位的 JSON object 時才走 cli-stream 包裝；
+		// 驗證通過後的寫入若發生任何底層 I/O 錯誤（含 partial write），不得進入
+		// fallback，必須立即通報不變量破損並回傳錯誤。
+		if audit.ValidateJSONPayload(trimmed) == nil {
+			if _, err := w.a.auditChain.AppendJSON(tx, trimmed); err != nil {
+				w.a.noteAuditInvariantBrokenLocked("cli-stream")
+				return 0, err
+			}
+			continue
+		}
+		if _, err := w.a.auditChain.AppendEventAt(tx, time.Now().UTC(), "cli-stream", map[string]any{"raw": string(trimmed)}); err != nil {
+			w.a.noteAuditInvariantBrokenLocked("cli-stream")
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
 
 func (a *App) auditWriterFor() auditWriter { return auditWriter{a} }

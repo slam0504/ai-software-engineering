@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/slam0504/sdlc-workbench/internal/appcore"
+	"github.com/slam0504/sdlc-workbench/internal/audit"
 	"github.com/slam0504/sdlc-workbench/internal/contract"
 	"github.com/slam0504/sdlc-workbench/internal/evidence"
 	"github.com/slam0504/sdlc-workbench/internal/forge"
@@ -167,6 +168,17 @@ type Gate3SubmitInputDTO struct {
 	Repo      string `json:"repo,omitempty"`
 }
 
+type AuditVerifyResultDTO struct {
+	Valid            bool   `json:"valid"`
+	TotalLines       int    `json:"total_lines"`
+	LegacyLines      int    `json:"legacy_lines"`
+	ChainedLines     int    `json:"chained_lines"`
+	FirstChainedLine int    `json:"first_chained_line"`
+	LastSeq          uint64 `json:"last_seq"`
+	LastHash         string `json:"last_hash"`
+	Error            string `json:"error,omitempty"`
+}
+
 // ---- Exported Wails Thin Wrappers (strict 3-statement AST contract) ----
 
 func (a *App) StartTaskRunSession(spec TaskRunCreateSpecDTO) (TaskRunStartResultDTO, error) {
@@ -247,6 +259,14 @@ func (a *App) SubmitGate3(input Gate3SubmitInputDTO) (string, error) {
 	}
 	defer a.endTxn()
 	return a.submitGate3(input)
+}
+
+func (a *App) VerifyAuditLog() (AuditVerifyResultDTO, error) {
+	if err := a.beginTxn(); err != nil {
+		return AuditVerifyResultDTO{}, err
+	}
+	defer a.endTxn()
+	return a.verifyAuditLog()
 }
 
 // ---- TaskRun Store / Repair / Adapters ----
@@ -1728,4 +1748,30 @@ func (a *App) submitGate3(input Gate3SubmitInputDTO) (string, error) {
 		return "", fmt.Errorf("gate3: submission rejected: %s", strings.Join(preview.Issues, "; "))
 	}
 	return a.submitGateRequest(svc, "gate3_promotion", "taskrun:"+input.TaskRunID, bindings)
+}
+
+// ---- D2a Audit Verification ----
+
+func (a *App) verifyAuditLog() (AuditVerifyResultDTO, error) {
+	if a.stateDir == "" {
+		return AuditVerifyResultDTO{}, errors.New("audit: state directory not configured")
+	}
+	auditPath := filepath.Join(a.stateDir, "audit.jsonl")
+	a.auditMu.Lock()
+	res, err := audit.VerifyFile(auditPath)
+	a.auditMu.Unlock()
+	dto := AuditVerifyResultDTO{
+		Valid:            res.Valid,
+		TotalLines:       res.TotalLines,
+		LegacyLines:      res.LegacyLines,
+		ChainedLines:     res.ChainedLines,
+		FirstChainedLine: res.FirstChainedLine,
+		LastSeq:          res.LastSeq,
+		LastHash:         res.LastHash,
+	}
+	if err != nil {
+		dto.Error = err.Error()
+		return dto, err
+	}
+	return dto, nil
 }
