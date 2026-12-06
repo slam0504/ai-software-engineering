@@ -29,6 +29,7 @@ import (
 	"github.com/slam0504/sdlc-workbench/internal/forge"
 	"github.com/slam0504/sdlc-workbench/internal/gate"
 	"github.com/slam0504/sdlc-workbench/internal/journal"
+	"github.com/slam0504/sdlc-workbench/internal/ports"
 	"github.com/slam0504/sdlc-workbench/internal/replayindex"
 	"github.com/slam0504/sdlc-workbench/internal/spec"
 	"github.com/slam0504/sdlc-workbench/internal/taskrun"
@@ -623,6 +624,26 @@ type App struct {
 	// 見 RunEvidence 函式 doc。
 	runEvidenceCASHook func()
 
+	// D4: configurable resource admission controller (per-provider session cap,
+	// idle parking, context/log volume bounds, evidence concurrency), plus
+	// App-owned lifecycle monitor, usage sampler, and warning deduplication.
+	admissionMu                  sync.Mutex
+	admission                    *appcore.AdmissionController
+	admissionSampler             func() appcore.UsageReading
+	admissionMonitorStop         chan struct{}
+	admissionMonitorDone         chan struct{}
+	admissionLastWarnSig         string
+	admissionLogWarned           map[appcore.WSID]bool
+	admissionTerminalAfterExceed map[appcore.WSID]bool
+	pendingParkCleanup           map[appcore.WSID][]*sessionHost
+	admissionPrevCPU             time.Duration
+	admissionPrevWall            time.Time
+	hookAfterIdleParkCheck       func(w appcore.WSID)
+	hookBeforeIdleParkSuspend    func(w appcore.WSID) error
+	hookIdleParkTeardown         func(w appcore.WSID, h *sessionHost) error
+	hookClaudeWaitExit           func(h *sessionHost, ex ports.Exit) ports.Exit
+	hookClaudeRetryCleanup       func(h *sessionHost) bool
+
 	// C1a/C1b: TaskRun domain service, separate append-only journal (<stateDir>/taskruns.jsonl),
 	// Forge adapter configuration/hooks, and workflowMu-scoped Gate 3 verify context.
 	taskRunSvc             *taskrun.Service
@@ -702,11 +723,16 @@ func (a *App) emit(name string, data any) {
 
 // NewApp creates a new App application struct
 func NewApp() *App {
-	return &App{apprPending: map[string]*pendingApproval{},
-		apprFrozen:     map[appcore.WSID]bool{},
-		assistActive:   map[string]*assistGen{},
-		preflightCache: map[string]assist.PreflightResult{},
-		evidenceActive: map[string]context.CancelFunc{}}
+	a := &App{
+		apprPending:        map[string]*pendingApproval{},
+		apprFrozen:         map[appcore.WSID]bool{},
+		assistActive:       map[string]*assistGen{},
+		preflightCache:     map[string]assist.PreflightResult{},
+		evidenceActive:     map[string]context.CancelFunc{},
+		admissionLogWarned: map[appcore.WSID]bool{},
+	}
+	a.admission = appcore.NewAdmissionController(a.withDefaultAdmissionHooks(appcore.DefaultAdmissionConfig()))
+	return a
 }
 
 // ---- helpers ----

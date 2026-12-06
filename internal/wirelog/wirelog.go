@@ -77,11 +77,13 @@ type WSIDResolver func(dir Direction, raw []byte) string
 // index。每次 app-server restart（含 B1 受控 restart）開新 generation、新
 // wire_log_id；不對舊 generation 續寫。
 type Generation struct {
-	mu      sync.Mutex
-	id      string
-	dir     string
-	f       *os.File
-	resolve WSIDResolver
+	mu          sync.Mutex
+	id          string
+	dir         string
+	f           *os.File
+	resolve     WSIDResolver
+	beforeWrite func(wsid string, n int64) bool
+	onWrite     func(wsid string, written int64)
 
 	nextFrame int
 	writeErr  error // latched：首個寫入錯誤，不因後續成功而清除（§3.4.6）
@@ -125,6 +127,21 @@ func NewGeneration(dir, id string, resolve WSIDResolver) (*Generation, error) {
 // ID 回傳本 generation 的 wire_log_id。
 func (g *Generation) ID() string { return g.id }
 
+// SetBeforeWrite 安裝寫入前的有界檢查回呼（於釋放 g.mu 之後呼叫，避免鎖序反轉）。
+// 回傳 false 時本次 frame 不寫入檔案、不配發 frame 編號、亦不觸發寫入錯誤 latch。
+func (g *Generation) SetBeforeWrite(fn func(wsid string, n int64) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.beforeWrite = fn
+}
+
+// SetOnWrite 安裝寫入成功後的 byte 計數回呼（於釋放 g.mu 之後呼叫，避免鎖序反轉）。
+func (g *Generation) SetOnWrite(fn func(wsid string, written int64)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.onWrite = fn
+}
+
 // Line 錄下一筆 wire frame 原文並回傳寫入結果。會被 read loop（s2c）與多個送
 // 訊息的 goroutine（c2s）同時呼叫——frame 編號配發、JSON 封裝與實際寫入必須完
 // 整落在同一段鎖內，否則並行呼叫可能讓 frame 編號與檔案內容的順序錯位、甚至讓
@@ -158,12 +175,29 @@ func (g *Generation) Line(dir Direction, raw []byte) error {
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	bw := g.beforeWrite
+	frameHint := g.nextFrame
+	hasForceErr := g.forceErr != nil
+	g.mu.Unlock()
+
+	if bw != nil && wsid != "" && !hasForceErr {
+		probe := wireRow{Frame: frameHint, Dir: dir, WSID: wsid, Raw: json.RawMessage(raw)}
+		if b, merr := json.Marshal(probe); merr == nil {
+			if !bw(wsid, int64(len(b)+1)) {
+				return nil
+			}
+		}
+	}
+
+	g.mu.Lock()
 
 	frame := g.nextFrame
 	g.nextFrame++
 
-	var err error
+	var (
+		err     error
+		written int64
+	)
 	if g.forceErr != nil {
 		// 故障注入優先於 marshal／實際寫入——模擬「底層寫入本身失敗」，不因
 		// raw 是否為合法 JSON 而受影響。
@@ -173,13 +207,17 @@ func (g *Generation) Line(dir Direction, raw []byte) error {
 		var b []byte
 		b, err = json.Marshal(row)
 		if err == nil {
-			_, err = g.f.Write(append(b, '\n'))
+			line := append(b, '\n')
+			n, werr := g.f.Write(line)
+			written = int64(n)
+			err = werr
 		}
 	}
 	if err != nil {
 		if g.writeErr == nil {
 			g.writeErr = err
 		}
+		g.mu.Unlock()
 		return err
 	}
 
@@ -187,6 +225,12 @@ func (g *Generation) Line(dir Direction, raw []byte) error {
 	g.idx.add(key, frame)
 	if wsid != "" {
 		g.idx.setWSID(frame, wsid)
+	}
+	onWrite := g.onWrite
+	g.mu.Unlock()
+
+	if onWrite != nil && wsid != "" && written > 0 {
+		onWrite(wsid, written)
 	}
 	return nil
 }

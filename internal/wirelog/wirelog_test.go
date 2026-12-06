@@ -306,3 +306,108 @@ func TestEmptyWSIDIsNotAQueryableSession(t *testing.T) {
 		t.Fatalf(`FramesOf("")=%v，未歸屬不是一個可查詢的 session`, got)
 	}
 }
+
+func TestGenerationOnWriteCountsAttributedBytes(t *testing.T) {
+	dir := t.TempDir()
+	g, err := NewGeneration(dir, "g-onwrite", func(_ Direction, raw []byte) string {
+		if strings.Contains(string(raw), "w1") {
+			return "w1"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	var gotWSID string
+	g.SetOnWrite(func(wsid string, written int64) {
+		gotWSID = wsid
+		total += written
+	})
+	if err := g.Line(DirServerToClient, []byte(`{"method":"turn/completed","params":{"ws":"w1"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Line(DirServerToClient, []byte(`{"method":"account/updated"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if gotWSID != "w1" || total <= 0 {
+		t.Fatalf("expected attributed bytes for w1 > 0, got wsid=%q total=%d", gotWSID, total)
+	}
+	_ = g.Finalize(recorder.Meta{Provider: "codex"})
+}
+
+func TestGenerationBeforeWriteSuppressesOverLimitWithoutBreakingFinalize(t *testing.T) {
+	dir := t.TempDir()
+	g, err := NewGeneration(dir, "g-bounded", func(_ Direction, raw []byte) string {
+		s := string(raw)
+		switch {
+		case strings.Contains(s, "w1"):
+			return "w1"
+		case strings.Contains(s, "w2"):
+			return "w2"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var usedW1 int64
+	const limitW1 = 150
+	g.SetBeforeWrite(func(wsid string, n int64) bool {
+		if wsid == "w1" {
+			if usedW1+n > limitW1 {
+				return false
+			}
+			usedW1 += n
+		}
+		return true
+	})
+
+	if err := g.Line(DirServerToClient, []byte(`{"method":"item/delta","params":{"ws":"w1","text":"ok"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	infoAfterFirst, err := os.Stat(filepath.Join(dir, "g-bounded.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	framesBeforeSuppress := g.Frames()
+
+	// Multiple oversized frames for w1 must be suppressed without growing the file or latching an error.
+	for i := range 5 {
+		payload := fmt.Sprintf(`{"method":"item/delta","params":{"ws":"w1","n":%d,"text":"%s"}}`, i, strings.Repeat("X", 400))
+		if err := g.Line(DirServerToClient, []byte(payload)); err != nil {
+			t.Fatalf("suppressed Line #%d returned unexpected error: %v", i, err)
+		}
+	}
+	infoAfterSuppressed, err := os.Stat(filepath.Join(dir, "g-bounded.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infoAfterSuppressed.Size() != infoAfterFirst.Size() {
+		t.Fatalf("suppressed frames must not grow wire log file: before=%d after=%d",
+			infoAfterFirst.Size(), infoAfterSuppressed.Size())
+	}
+	if g.Frames() != framesBeforeSuppress {
+		t.Fatalf("suppressed frames must not advance frame counter: got %d want %d", g.Frames(), framesBeforeSuppress)
+	}
+	if g.Err() != nil {
+		t.Fatalf("suppressed frames must not latch writeErr: %v", g.Err())
+	}
+
+	// Unthrottled session w2 still writes normally and Finalize + RebuildFrameIndex stay consistent.
+	if err := g.Line(DirServerToClient, []byte(`{"method":"item/delta","params":{"ws":"w2","text":"fine"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Finalize(recorder.Meta{Provider: "codex"}); err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	rebuilt, err := RebuildFrameIndex(filepath.Join(dir, "g-bounded.jsonl"))
+	if err != nil {
+		t.Fatalf("RebuildFrameIndex failed: %v", err)
+	}
+	if !reflect.DeepEqual(rebuilt.Snapshot(), g.FrameIndex().Snapshot()) {
+		t.Fatal("rebuilt frame index must match live index after suppression")
+	}
+}

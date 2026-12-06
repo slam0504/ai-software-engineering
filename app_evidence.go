@@ -135,6 +135,11 @@ func (a *App) runEvidence(expectedGate2ApprovalID, planID, taskID, testCommit, k
 	if a.evidenceJournal == nil {
 		return "", errors.New("evidence: not initialized")
 	}
+	if slotTok, aerr := a.ensureAdmission().AcquireEvidenceSlot(); aerr != nil {
+		return "", aerr
+	} else {
+		defer slotTok.Release()
+	}
 
 	if h := a.runEvidenceCASHook; h != nil { // 測試 seam：見上方函式 doc
 		h()

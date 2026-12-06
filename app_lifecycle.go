@@ -538,7 +538,7 @@ func (a *App) openStateWriters(lease *stateLease) bool {
 	// 就是跨 app 重啟的載入點（磁碟上前幾次執行的 segment 在這裡 replay 回來）。
 	a.openWireSegments(lease)
 	a.manager = appcore.New(appcore.Config{
-		Sink: auditSink,
+		Sink: a.newAdmissionSink(auditSink),
 		Emit: func(env contract.Envelope) { a.emit("workbench:event", env) },
 		// Task 4 live probe VERDICT=per-turn（turn2 output 9 << turn1 642）→ 累加制
 		ClaudeUsageCumulative: false,
@@ -610,6 +610,7 @@ func (a *App) startupAfterWriters() {
 	// beginTxn）。先進 ready 讓兩者的判準一致：走到這裡代表遷移已完成、
 	// writer 已開，state 操作可以放行。
 	a.setPhase(phaseReady)
+	a.startAdmissionMonitor(defaultAdmissionSweepInterval)
 	if _, statErr := os.Stat(filepath.Join(a.stateDir, "gate.jsonl")); statErr == nil {
 		a.reconcileGate1NotifyOnly()
 	}
@@ -807,8 +808,9 @@ func (a *App) shutdown(ctx context.Context) {
 		return
 	}
 
-	a.stopSpecWatch()       // 2) 停 spec/ watcher：先收斂，避免與後續 manager.Close() 競態
-	a.stopPlanWatch()       // 2a) 停 plan/ watcher，同上理由
+	a.stopSpecWatch() // 2) 停 spec/ watcher：先收斂，避免與後續 manager.Close() 競態
+	a.stopPlanWatch() // 2a) 停 plan/ watcher，同上理由
+	a.stopAdmissionMonitor()
 	a.reclaimAssists()      // 2b) cancel 每個 in-flight SpecAssist（bounded：runner 界限內退出）
 	a.reclaimEvidenceRuns() // 2c) cancel 每個 in-flight RunEvidence（task-20：同上理由，必須早於 inflight.Wait）
 	a.cancelRebuild()       // 2d) 取消 replay index 重建重試迴圈並等它收斂（見其 doc；必須早於 inflight.Wait）

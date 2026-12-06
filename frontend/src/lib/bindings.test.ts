@@ -37,6 +37,7 @@ const h = vi.hoisted(() => ({
   GetGate3Preview: vi.fn(async () => ({ task_run_id: 'TR-1', pr_number: 1, ready: true })),
   SubmitGate3: vi.fn(async () => 'G3-1'),
   VerifyAuditLog: vi.fn(async () => ({ valid: true, total_lines: 0 })),
+  AdmissionStatus: vi.fn(async () => ({ active_by_provider: {}, parked_by_provider: {}, active_evidence_slots: 0 })),
 }))
 vi.mock('../../wailsjs/go/main/App', () => h)
 
@@ -221,7 +222,7 @@ describe('production bindings adapter', () => {
     await expect(b.ReadyAck()).rejects.toThrow('audit unavailable')
   })
 
-  // C1c：TaskRun／Implementation Evidence／Gate 3 綁定逐參數轉發與順序鎖定
+  // C1c：TaskRun／Implementation Evidence／Gate 3／Audit／Admission 綁定逐參數轉發與順序鎖定
   it('forwards TaskRun and Gate 3 bindings positionally', async () => {
     const b = makeBindings()
     const spec = { plan_id: 'P1', task_id: 'T1', prompt: 'implement it' }
@@ -259,5 +260,8 @@ describe('production bindings adapter', () => {
 
     await b.VerifyAuditLog()
     expect(h.VerifyAuditLog).toHaveBeenCalledWith()
+
+    await b.AdmissionStatus()
+    expect(h.AdmissionStatus).toHaveBeenCalledWith()
   })
 })

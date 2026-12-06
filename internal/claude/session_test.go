@@ -606,3 +606,18 @@ func TestPumpFakeReaderNormalEOFDoesNotCallOnStreamErr(t *testing.T) {
 		t.Fatalf("正常 EOF 不得呼叫 onStreamErr：got %d", onStreamErrCalls)
 	}
 }
+
+func TestSessionRetryCleanupConfirmedAfterExit(t *testing.T) {
+	s, err := Start(context.Background(), fakeCfg(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(s)
+	ex := s.Wait()
+	if !ex.Exited || ex.CleanupIncomplete {
+		t.Fatalf("expected clean exit, got %+v", ex)
+	}
+	if !s.RetryCleanup() {
+		t.Fatal("expected RetryCleanup to confirm gone after clean process exit")
+	}
+}

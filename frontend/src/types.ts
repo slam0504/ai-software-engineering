@@ -163,7 +163,7 @@ export interface WorkspaceConfirmationBindings {
 export interface ReadyBindings {
   ReadyAck(): Promise<void>
 }
-// C1c：TaskRun／Implementation Evidence／Gate 3 DTO 與綁定（鏡射 app_taskrun.go）
+// C1c：TaskRun／Implementation Evidence／Gate 3／Audit／Admission DTO 與綁定（鏡射 app_taskrun.go）
 export interface TaskRunCreateSpec {
   plan_id: string
   task_id: string
@@ -307,6 +307,30 @@ export interface AuditVerifyResult {
   last_hash: string
   error?: string
 }
+export interface AdmissionUsageWarning {
+  metric: string
+  status: string
+  current: number
+  threshold: number
+  message: string
+}
+export interface AdmissionUsage {
+  cpu_percent: number
+  cpu_status: string
+  rss_bytes: number
+  rss_status: string
+  source?: string
+  warnings?: AdmissionUsageWarning[]
+  unknown_metrics?: string[]
+  partial_metrics?: string[]
+  evaluated_at?: string
+}
+export interface AdmissionSnapshot {
+  active_by_provider: Record<string, number>
+  parked_by_provider: Record<string, number>
+  active_evidence_slots: number
+  last_usage?: AdmissionUsage
+}
 export interface TaskRunBindings {
   StartTaskRunSession(spec: TaskRunCreateSpec): Promise<TaskRunStartResult>
   ResumeTaskRunSession(wsid: string, prompt: string, recordCase: string): Promise<TaskRunStartResult>
@@ -319,4 +343,5 @@ export interface TaskRunBindings {
   GetGate3Preview(taskRunID: string, prNumber: number, owner: string, repo: string): Promise<Gate3Preview>
   SubmitGate3(input: Gate3SubmitInput): Promise<string>
   VerifyAuditLog(): Promise<AuditVerifyResult>
+  AdmissionStatus(): Promise<AdmissionSnapshot>
 }

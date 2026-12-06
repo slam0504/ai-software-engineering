@@ -93,3 +93,30 @@ func EndSessionFlow(m *Manager, w WSID, busyCheck func() bool, teardown func() e
 	finErr := m.FinishEndSession(w, tok)
 	return errors.Join(tearErr, finErr)
 }
+
+// IdleParkFlow atomically acquires ending ownership only when w is active and
+// has no in-flight turn or submission (BeginIdleParkSession), runs busyCheck if
+// provided, tears down the provider host, and finishes ending. When teardown
+// fails, it restores the live phase via CancelEndSession rather than finishing
+// to idle so subsequent sweeps can retry cleanup and preserve active admission
+// capacity. When w is already idle (ErrNoSession), it returns nil so dormant
+// sessions can still be parked.
+func IdleParkFlow(m *Manager, w WSID, busyCheck func() bool, teardown func() error) error {
+	tok, err := m.BeginIdleParkSession(w)
+	if errors.Is(err, ErrNoSession) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if busyCheck != nil && busyCheck() {
+		cerr := m.CancelEndSession(w, tok)
+		return errors.Join(ErrProviderBusy, cerr)
+	}
+	tearErr := teardown()
+	if tearErr != nil {
+		cerr := m.CancelEndSession(w, tok)
+		return errors.Join(tearErr, cerr)
+	}
+	return m.FinishEndSession(w, tok)
+}

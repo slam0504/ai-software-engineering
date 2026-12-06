@@ -516,6 +516,36 @@ func (p *Proc) Wait() Exit {
 	return p.exit
 }
 
+// RetryGroupCleanup probes the process group after a CleanupIncomplete exit,
+// sends SIGKILL if the group still appears alive, and probes once more. It
+// returns true once probing confirms ESRCH (no processes remain in the group).
+func (p *Proc) RetryGroupCleanup() bool {
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	exited := p.exited
+	p.mu.Unlock()
+	if !exited {
+		return false
+	}
+	probe := p.seamGroupProbe()
+	signal := p.seamCleanupSignal()
+	esrch, _, nilErr := classifyKillErr(probe(p.pgid))
+	if esrch {
+		return true
+	}
+	if !nilErr {
+		return false
+	}
+	rerr := signal(p.pgid, syscall.SIGKILL)
+	if resrch, _, _ := classifyKillErr(rerr); resrch {
+		return true
+	}
+	fesrch, _, _ := classifyKillErr(probe(p.pgid))
+	return fesrch
+}
+
 // Output 跑一個 one-shot 指令並收完 stdout，語意與 `exec.CommandContext(...).Output()`
 // 對齊，但**收尾走 process group**（reviewer 2026-08-20）。
 //

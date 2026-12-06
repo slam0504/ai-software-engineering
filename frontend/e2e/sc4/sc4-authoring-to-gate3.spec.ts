@@ -562,6 +562,11 @@ test('SC4: continuous authoring-to-Gate-3 in-app walkthrough with permission_sch
             last_seq: 0,
             last_hash: '',
           }),
+          AdmissionStatus: async () => ({
+            active_by_provider: {},
+            parked_by_provider: {},
+            active_evidence_slots: 0,
+          }),
         },
       },
     };
