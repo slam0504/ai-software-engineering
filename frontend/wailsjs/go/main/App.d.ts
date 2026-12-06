@@ -135,4 +135,6 @@ export function TerminateSession(arg1:string):Promise<void>;
 
 export function ValidateTestCommit(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function VerifyAuditLog():Promise<main.AuditVerifyResultDTO>;
+
 export function WorkspaceConfirmationStatus():Promise<main.WorkspaceConfirmationInfo>;

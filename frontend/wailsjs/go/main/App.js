@@ -258,6 +258,10 @@ export function ValidateTestCommit(arg1, arg2, arg3) {
   return window['go']['main']['App']['ValidateTestCommit'](arg1, arg2, arg3);
 }
 
+export function VerifyAuditLog() {
+  return window['go']['main']['App']['VerifyAuditLog']();
+}
+
 export function WorkspaceConfirmationStatus() {
   return window['go']['main']['App']['WorkspaceConfirmationStatus']();
 }
