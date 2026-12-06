@@ -13,7 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sync"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -29,20 +29,36 @@ type fakeBehaviorSpec struct {
 	ToolsDirSubpath string `json:"tools_dir_subpath,omitempty"`
 }
 
+const fakeAppResourcesFlagPrefix = "--packsmoke-fake-resources="
+
 func TestMain(m *testing.M) {
+	if resDir, ok := fakeAppResourcesDirFromArgs(os.Args[1:]); ok {
+		os.Exit(runFakeWorkbenchApp(resDir))
+	}
 	if filepath.Base(os.Args[0]) == "sdlc-workbench" {
-		os.Exit(runFakeWorkbenchApp())
+		os.Exit(runFakeWorkbenchApp(""))
 	}
 	os.Exit(m.Run())
 }
 
-func runFakeWorkbenchApp() int {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fake-app executable:", err)
-		return 2
+func fakeAppResourcesDirFromArgs(args []string) (string, bool) {
+	for _, arg := range args {
+		if resDir, ok := strings.CutPrefix(arg, fakeAppResourcesFlagPrefix); ok && resDir != "" {
+			return resDir, true
+		}
 	}
-	resDir := filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources"))
+	return "", false
+}
+
+func runFakeWorkbenchApp(resDir string) int {
+	if resDir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake-app executable:", err)
+			return 2
+		}
+		resDir = filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources"))
+	}
 	specBytes, err := os.ReadFile(filepath.Join(resDir, "fake-app-behavior.json"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake-app behavior read:", err)
@@ -208,26 +224,22 @@ func runFakeWorkbenchApp() int {
 	return 0
 }
 
-var (
-	selfBinOnce sync.Once
-	selfBinData []byte
-	selfBinErr  error
-)
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
 
-func loadSelfExecutable(t *testing.T) []byte {
+func fakeAppWrapperScript(t *testing.T) []byte {
 	t.Helper()
-	selfBinOnce.Do(func() {
-		p, err := os.Executable()
-		if err != nil {
-			selfBinErr = err
-			return
-		}
-		selfBinData, selfBinErr = os.ReadFile(p)
-	})
-	if selfBinErr != nil {
-		t.Fatalf("read test executable: %v", selfBinErr)
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
 	}
-	return selfBinData
+	script := fmt.Sprintf(
+		"#!/bin/sh\nres_dir=$(CDPATH= cd -- \"$(dirname -- \"$0\")/../Resources\" && pwd) || exit 2\nexec %s %s\"$res_dir\" \"$@\"\n",
+		shellSingleQuote(exePath),
+		fakeAppResourcesFlagPrefix,
+	)
+	return []byte(script)
 }
 
 func canonicalTempDir(t *testing.T) string {
@@ -417,9 +429,11 @@ func createFakeArtifactFixture(t *testing.T, dir string, opts fakeFixtureOpts) f
 		codexScript = opts.CodexScript
 	}
 
-	appBinBody := loadSelfExecutable(t)
+	var appBinBody []byte
 	if opts.DummyAppBinary {
 		appBinBody = []byte("#!/bin/sh\nexit 0\n")
+	} else {
+		appBinBody = fakeAppWrapperScript(t)
 	}
 
 	entries := []tarEntrySpec{

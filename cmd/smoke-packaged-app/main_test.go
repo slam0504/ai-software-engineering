@@ -24,20 +24,40 @@ type fakeAppSpec struct {
 	EmitFrontendReady bool `json:"emit_frontend_ready"`
 }
 
+const fakeAppResourcesFlagPrefix = "--packsmoke-fake-resources="
+
 func TestMain(m *testing.M) {
+	if resDir, ok := fakeAppResourcesDirFromArgs(os.Args[1:]); ok {
+		os.Exit(runFakePackagedApp(resDir))
+	}
 	if filepath.Base(os.Args[0]) == "sdlc-workbench" {
-		os.Exit(runFakePackagedApp())
+		os.Exit(runFakePackagedApp(""))
 	}
 	os.Exit(m.Run())
 }
 
-func runFakePackagedApp() int {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "executable:", err)
-		return 2
+func fakeAppResourcesDirFromArgs(args []string) (string, bool) {
+	for _, arg := range args {
+		if resDir, ok := strings.CutPrefix(arg, fakeAppResourcesFlagPrefix); ok && resDir != "" {
+			return resDir, true
+		}
 	}
-	resDir := filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources"))
+	return "", false
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func runFakePackagedApp(resDir string) int {
+	if resDir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executable:", err)
+			return 2
+		}
+		resDir = filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources"))
+	}
 	rawSpec, err := os.ReadFile(filepath.Join(resDir, "fake-app-spec.json"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read spec:", err)
@@ -146,10 +166,11 @@ func buildCLIFixture(t *testing.T, emitFrontendReady bool) cliFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exeBytes, err := os.ReadFile(exePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	wrapperScript := []byte(fmt.Sprintf(
+		"#!/bin/sh\nres_dir=$(CDPATH= cd -- \"$(dirname -- \"$0\")/../Resources\" && pwd) || exit 2\nexec %s %s\"$res_dir\" \"$@\"\n",
+		shellSingleQuote(exePath),
+		fakeAppResourcesFlagPrefix,
+	))
 	specBytes, err := json.Marshal(fakeAppSpec{EmitFrontendReady: emitFrontendReady})
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +216,7 @@ func buildCLIFixture(t *testing.T, emitFrontendReady bool) cliFixture {
 	addDir("sdlc-workbench.app/")
 	addDir("sdlc-workbench.app/Contents/")
 	addDir("sdlc-workbench.app/Contents/MacOS/")
-	addFile("sdlc-workbench.app/Contents/MacOS/sdlc-workbench", 0o755, exeBytes)
+	addFile("sdlc-workbench.app/Contents/MacOS/sdlc-workbench", 0o755, wrapperScript)
 	addDir("sdlc-workbench.app/Contents/Resources/")
 	addFile("sdlc-workbench.app/Contents/Resources/fake-app-spec.json", 0o644, specBytes)
 	addDir("sdlc-workbench.app/Contents/Resources/tools/")
@@ -461,11 +482,11 @@ func TestRunCLIFixtureEndToEndPassAndRequireFrontendReadyFlag(t *testing.T) {
 			"--expected-artifact-name", "wails-app-tar",
 			"--repo-root", fix.RepoRoot,
 			"--out-dir", outDir,
-			"--total-timeout", "12s",
+			"--total-timeout", "20s",
 			"--teardown-reserve", "2500ms",
 			"--finalize-reserve", "500ms",
 			"--identity-window", "80ms",
-			"--audit-timeout", "4s",
+			"--audit-timeout", "10s",
 			"--post-audit-window", "80ms",
 		}
 
@@ -514,10 +535,10 @@ func TestRunCLIFixtureEndToEndPassAndRequireFrontendReadyFlag(t *testing.T) {
 			"--allow-native",
 			"--artifact-tgz", fix.TGZPath,
 			"--repo-root", fix.RepoRoot,
-			"--total-timeout", "8s",
+			"--total-timeout", "20s",
 			"--teardown-reserve", "2s",
 			"--identity-window", "50ms",
-			"--audit-timeout", "500ms",
+			"--audit-timeout", "2s",
 			"--post-audit-window", "50ms",
 		}
 

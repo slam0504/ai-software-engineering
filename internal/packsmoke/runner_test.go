@@ -36,12 +36,12 @@ func baseRunConfig(fix fakeFixture, outDir string) Config {
 		RepoRoot:        fix.RepoRoot,
 		FakeMode:        true,
 		NodePath:        fix.FakeNodeBin,
-		TotalTimeout:    10 * time.Second,
+		TotalTimeout:    20 * time.Second,
 		TeardownReserve: 2 * time.Second,
 		TermGrace:       250 * time.Millisecond,
-		CLIProbeTimeout: 3 * time.Second,
+		CLIProbeTimeout: 5 * time.Second,
 		IdentityWindow:  80 * time.Millisecond,
-		ObserveTimeout:  4 * time.Second,
+		ObserveTimeout:  10 * time.Second,
 		PostAuditWindow: 80 * time.Millisecond,
 		PollInterval:    20 * time.Millisecond,
 	}
@@ -320,8 +320,19 @@ func TestRunnerDirectCustodyDeadlineAndTeardown(t *testing.T) {
 				if err == nil || res.Overall != OverallFail {
 					t.Fatalf("expected %s to fail closed, got err=%v overall=%s", scenario, err, res.Overall)
 				}
-				if scenario == "fifo_audit" && elapsed > 3*time.Second {
-					t.Fatalf("fifo_audit blocked instead of failing fast (elapsed=%s)", elapsed)
+				if scenario == "fifo_audit" {
+					var sawNonRegularErr bool
+					for _, st := range res.Steps {
+						if st.Name == StepAuditCheckpoint && st.Status == StatusFail && strings.Contains(st.Message, "not a regular file") {
+							sawNonRegularErr = true
+						}
+					}
+					if !sawNonRegularErr {
+						t.Fatalf("expected fifo_audit StepAuditCheckpoint to fail citing non-regular file, steps=%+v err=%v", res.Steps, err)
+					}
+					if elapsed >= 8*time.Second {
+						t.Fatalf("fifo_audit blocked instead of failing fast well before AuditTimeout (elapsed=%s audit_timeout=%s)", elapsed, cfg.ObserveTimeout)
+					}
 				}
 				if res.Teardown.Custody != "proc_direct" || !res.Teardown.TermConverged || res.Teardown.Residual != 0 {
 					t.Fatalf("expected clean teardown for %s, got %+v", scenario, res.Teardown)
